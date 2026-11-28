@@ -444,6 +444,7 @@
       ...base,label:text(definition.label) || field.label,type,
       sourceFieldId:text(definition.fieldId) || text(definition.id),
       sourceKey:text(definition.key) || text(definition.fieldId) || text(definition.id),
+      legacySourceKey:text(definition.businessKey),
       required:field.key === 'originalKey' || definition.required === true,
       ...(['select','multiselect'].includes(type) ? {options:importOptions(definition)} : {})
     };
@@ -469,7 +470,15 @@
       mapped++;
       return applyImportMetadata(field,definition);
     });
-    if (!mapped) return fallback;
+    const used = new Set(fields.map(field=>field.sourceFieldId).filter(Boolean));
+    for (const item of schema.fields) {
+      const id = text(item?.fieldId) || text(item?.id);
+      if (!id || used.has(id) || !Object.hasOwn(importTypes,item.type) || item.enabled === false) continue;
+      // Namespacing avoids collisions between generated field IDs and system fact keys.
+      fields.push(applyImportMetadata({key:'import:'+id,label:item.label,type:importTypes[item.type]},item));
+      used.add(id);
+    }
+    if (!used.size) return fallback;
     const sourceLabel = mapped === fields.length ? '业务分类导入字段配置' : '业务分类导入字段配置与演示默认字段';
     return {fields,sourceLabel};
   }
@@ -488,8 +497,9 @@
 
   function nurtureConditionFields(event,context,categoryId) {
     const intake = intakeFieldProfile(context,categoryId).fields;
-    const configuredLead = leadFields.map(field =>
-      intake.find(candidate => candidate.key === field.key && candidate.sourceFieldId) || field);
+    const configuredLead = [...leadFields.map(field =>
+      intake.find(candidate => candidate.key === field.key && candidate.sourceFieldId) || field),
+      ...intake.filter(field => field.key.startsWith('import:'))];
     const definitions = followupConditions(context,categoryId);
     const currentRound = roundFields.map(field => {
       const semantic = {'round.result':'visitResult','round.intentLevel':'intentLevel','round.leadStatus':'leadStatus'}[field.key];
@@ -1535,6 +1545,47 @@
     return saved;
   }
 
+  function intakeCodeRows(context, categoryId, rule) {
+    return intakeFieldProfile(context,categoryId).fields.map(field => {
+      const id = field.sourceFieldId || 'system:'+field.key;
+      return {id,key:field.key,label:field.label,required:field.required === true,
+        defaultCode:field.legacySourceKey || field.businessKey || field.sourceFieldId || field.key,
+        code:Object.hasOwn(rule?.intakeBusinessCodes || {},id) ? rule.intakeBusinessCodes[id] : ''};
+    });
+  }
+
+  function validateIntakeCodes(directory, draft) {
+    const seen = new Map();
+    const codes = Object.create(null);
+    for (const row of directory) {
+      const code = Object.hasOwn(draft,row.id) ? text(draft[row.id]) : '';
+      const effective = code || row.defaultCode;
+      requireValue(effective.length <= 80 && !/[\u0000-\u001f\u007f]/.test(effective) &&
+        !['__proto__','constructor','prototype'].includes(effective),'「'+row.label+'」的业务编码无效。');
+      requireValue(!seen.has(effective),
+        '「'+(seen.get(effective) || '')+'」与「'+row.label+'」的业务编码重复：'+effective);
+      seen.set(effective,row.label);
+      if (code) codes[row.id] = code;
+    }
+    return {...codes};
+  }
+
+  function saveIntakeCodes(state,context,kind,id,expectedVersion,draft) {
+    return changeConfiguration(state,context,kind,id,expectedVersion,(book,prior,actual) => {
+      requireValue(kind === 'rules' && draft && typeof draft === 'object' && !Array.isArray(draft),'请选择有效的分配规则及编码。');
+      requireValue(businessType(actual,prior.categoryId),'当前二级分类不可用。');
+      const directory = intakeCodeRows(actual,prior.categoryId,prior), ids = new Set(directory.map(row=>row.id));
+      requireValue(Object.keys(draft).every(key=>ids.has(key) && typeof draft[key] === 'string'),
+        '导入字段已变化，请重新打开配置。');
+      const codes = validateIntakeCodes(directory,draft);
+      const previous = prior.intakeBusinessCodes || {};
+      if (Object.keys(previous).length === Object.keys(codes).length &&
+          Object.entries(codes).every(([key,value])=>previous[key]===value)) return prior;
+      prior.isCurrent = false;
+      return appendConfiguration(book,kind,{...copy(prior),intakeBusinessCodes:codes},actual);
+    });
+  }
+
   function setEnabled(state, context, kind, id, expectedVersion, enabled) {
     return changeConfiguration(state,context,kind,id,expectedVersion,(book,prior,actual) => {
       requireValue(typeof enabled === 'boolean','请选择有效的启停状态。');
@@ -1627,6 +1678,9 @@
       const saved = {id,categoryId,categoryName:type.label,name,version:nextVersion(book,kind,id),isCurrent:true,
         status,enabled:status === 'enabled',tenantId:actual.scope.id,brandId:actual.scope.tenant.brandId,
         savedAt:new Date().toISOString(),savedBy:actual.account.name || actual.account.id};
+      if (kind === 'rules' && prior && Object.hasOwn(prior,'intakeBusinessCodes')) {
+        saved.intakeBusinessCodes = copy(prior.intakeBusinessCodes);
+      }
       if (asDraft) {
         const fields = kind === 'rules' ? ['cleaning','nodes','inTransitFilter','requiresReview'] :
           kind === 'nurtureTemplates' ? ['deliveryTemplateId','rules','strategyTree','roundFlow','outboundTargetBinding'] :
@@ -1756,7 +1810,7 @@
 
   window.DSkynetConfig = Object.freeze({
     read,list,activeList,configurationStatus,current,version,ruleFor,rulesForCategory,ruleById,defaultRuleId,canManage:context => Boolean(manager(context)),
-    save,prepareFlow,setEnabled,remove,copyConfig,defaultNodes,defaultCleaning,
+    save,prepareFlow,setEnabled,remove,copyConfig,saveIntakeCodes,intakeCodeRows,defaultNodes,defaultCleaning,
     businessTypes,businessType,categoryTree,leadFields,historyFields,previousFields,roundFields,fields,operators,events,actions,branchActions,
     roundCompleteEvent,legacyRoundEvents,intakeFirstRules,nurtureTemplateForEditing,nurtureTreeDraft,nurtureStrategyActions,nurtureFallbackActions,
     entryFallbackActions,

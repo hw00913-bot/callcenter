@@ -117,7 +117,8 @@
     const businessValues = Object.fromEntries(importFields.filter(field=>field?.businessKey &&
       Object.hasOwn(values,field.key)).map(field=>[field.businessKey,values[field.key]]));
     const payload = Object.fromEntries(profile.fields.map(field=>[
-      field.key,manualBatchFieldValue(field,businessValues[field.businessKey] ?? values[field.businessKey] ?? values[field.key])
+      field.key,manualBatchFieldValue(field,(field.sourceFieldId ? values[field.sourceFieldId] : undefined) ??
+        businessValues[field.businessKey] ?? values[field.businessKey] ?? values[field.key])
     ]));
     return {...payload,originalKey:payload.originalKey || row.externalDocumentId,name:row.name,phone:row.phone};
   }
@@ -292,6 +293,8 @@
     const profileSummary = layer.querySelector('[data-skynet-input-profile]');
     typeControl.value = initialType?.value || '';
     let fields = [];
+    let businessCodes = new Map();
+    let selectedVersion = '';
     let request;
     function resetRequest() {
       form.elements.requestId.value = 'TW-' + crypto.randomUUID().slice(0,8).toUpperCase();
@@ -320,7 +323,11 @@
       const profile = type && settings.intakeFieldProfile(options.context,type.value);
       const fieldNode = rule?.nodes?.find(node => node.id === 'fields');
       fields = profile ? DSkynetIntake.fieldsForRule(profile,fieldNode) : [];
-      fieldContainer.innerHTML = fields.map(skynetField).join('');
+      businessCodes = new Map(rule ? settings.intakeCodeRows(options.context,type.value,rule)
+        .map(row=>[row.key,row.code || row.defaultCode]) : []);
+      selectedVersion = rule?.version || '';
+      fieldContainer.innerHTML = fields.map(field=>skynetField({...field,label:businessCodes.has(field.key) ?
+        field.label+' · '+businessCodes.get(field.key) : field.label})).join('');
       for (const field of fields) populateSkynetField(form.elements.namedItem(field.key),field,values[field.key]);
       profileSummary.textContent = profile ? '基础校验字段来源 · ' + profile.sourceLabel : '';
     }
@@ -369,7 +376,16 @@
       const data = new FormData(form);
       const input = Object.fromEntries(data);
       for (const field of fields) if (field.type === 'multiselect') input[field.key] = data.getAll(field.key);
-      const result = persistSkynet(state, () => DSkynetIntake.start(state, actual, input), true);
+      const latestRule = settings.ruleById(settings.read(state),input.assignmentRuleId,input.categoryId);
+      if (!latestRule || latestRule.version !== selectedVersion) {
+        show({error:'分配规则已变化，请重新选择分配规则后再提交。'});
+        return;
+      }
+      const externalFields = Object.fromEntries(fields.map(field=>[businessCodes.get(field.key),input[field.key]]));
+      const {requestId,sourceApplicationId,categoryId,assignmentRuleId,historyCase} = input;
+      const result = persistSkynet(state, () => DSkynetIntake.start(state, actual, {
+        requestId,sourceApplicationId,categoryId,assignmentRuleId,historyCase,externalFields
+      }), true);
       if (result.saveFailed || explicitIntakeRejection(result.error)) window.DBatchFailureLog?.record(actual,'import',{
         leadCode:input.originalKey,requestId:input.requestId,reason:result.error
       });

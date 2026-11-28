@@ -129,7 +129,20 @@
     }
     const businessType = settings.businessType(current,rule.categoryId);
     if (!businessType) return {error:'请选择当前目录中可用的二级分类。'};
-    const receipt = makeReceipt(state,current,input,requestId,receipts,businessType,source);
+    let received = input;
+    if (Object.hasOwn(input,'externalFields')) {
+      if (source === fileBatchSource || !input.externalFields || typeof input.externalFields !== 'object' ||
+          Array.isArray(input.externalFields)) return {error:'请提交有效的外部来件字段。'};
+      const mappings = settings.intakeCodeRows(current,rule.categoryId,rule);
+      const codes = mappings.map(row=>row.code || row.defaultCode);
+      if (new Set(codes).size !== codes.length) return {error:'分配规则的业务编码有冲突，请核对配置。'};
+      // External field names never share the metadata object and cannot choose the rule.
+      received = {...Object.fromEntries(mappings.map((row,index)=>[
+        row.key,Object.hasOwn(input.externalFields,codes[index]) ? input.externalFields[codes[index]] : ''
+      ])),historyCase:input.historyCase};
+    }
+    const receipt = makeReceipt(state,current,received,requestId,receipts,businessType,source);
+    if (received !== input) receipt.externalFieldNames = Object.keys(input.externalFields).slice(0,200);
     Object.assign(receipt,assignmentRuleBinding(rule));
     state.skynetReceipts = [receipt,...receipts];
     return {receipt,duplicate:false};

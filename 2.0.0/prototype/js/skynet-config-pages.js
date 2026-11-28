@@ -1535,6 +1535,7 @@
         '<button type="button" class="btn-link" data-config-view="' + id + '"' +
         (isRules ? '' : ' data-config-versions="' + id + '"') + '>查看</button>' +
         '<button type="button" class="btn-link" data-config-edit="' + id + '">编辑</button>' +
+        (isRules ? '<button type="button" class="btn-link" data-config-intake-codes="' + id + '">业务编码配置</button>' : '') +
         '<button type="button" class="btn-link" data-config-copy="' + id + '">复制</button>' +
         '<button type="button" class="btn-link" data-config-toggle="' + id + '">' + (enabled ? '停用' : '启用') + '</button>' +
         '<button type="button" class="btn-link" data-config-delete="' + id + '">删除</button>' +
@@ -1589,7 +1590,7 @@
     host.querySelector('[data-skynet-sent-ledger]')?.addEventListener('click', event => {
       if (active(view)) window.DReview21InlineHandoff.openSkynetLedger('sent',{trigger:event.currentTarget});
     });
-    host.querySelectorAll('[data-config-view],[data-config-edit],[data-config-copy],[data-config-toggle],[data-config-delete]')
+    host.querySelectorAll('[data-config-view],[data-config-edit],[data-config-intake-codes],[data-config-copy],[data-config-toggle],[data-config-delete]')
       .forEach(button => {
         button.onclick = () => {
           if (!active(view)) return;
@@ -1598,6 +1599,7 @@
           if (!item) return;
           if (button.hasAttribute('data-config-view')) return openEditor(view,item,true);
           if (button.hasAttribute('data-config-edit')) return editConfiguration(view,item);
+          if (button.hasAttribute('data-config-intake-codes')) return openIntakeCodes(view,item);
           if (button.hasAttribute('data-config-copy')) return confirmCopy(view,item);
           if (button.hasAttribute('data-config-delete')) {
             const nextRow = row.nextElementSibling || row.previousElementSibling;
@@ -1632,6 +1634,44 @@
     }
     view.book = catalog.read(view.state);
     return result;
+  }
+
+  function openIntakeCodes(view,item) {
+    const rows = catalog.intakeCodeRows(view.context,item.categoryId,item);
+    const available = Boolean(catalog.businessType(view.context,item.categoryId));
+    const table = '<div class="sc-intake-code-table"><table class="platform-table"><colgroup><col class="sc-intake-code-label-col"><col></colgroup><thead><tr><th scope="col">导入字段</th>' +
+      '<th scope="col">外部业务编码</th></tr></thead><tbody>' + rows.map((row,index) =>
+        '<tr><td><label class="sc-intake-code-label" for="sc-intake-code-' + index + '">' + e(row.label) +
+        (row.required ? ' <small class="sc-intake-code-required">必填</small>' : '') + '</label></td><td class="sc-field-cell"><div class="sc-field">' +
+        '<input id="sc-intake-code-' + index + '" data-intake-code-index="' + index + '" maxlength="80" value="' +
+        e(row.code) + '" placeholder="' + e(row.defaultCode) + '"' + (available ? '' : ' disabled') +
+        '></div></td></tr>').join('') + '</tbody></table></div>';
+    const modal = DUI.dialog('业务编码配置',
+      '<div class="sc-intake-code-content"><div class="sc-version-bar">' +
+      '<div class="sc-intake-code-context"><strong>' + e(item.name) + '</strong><span>' +
+      e(typeLabel(item,catalog.businessTypes(view.context))) + '</span></div>' +
+      '<span class="sc-version">' + e(versionLabel(item.version)) + '</span></div>' +
+      '<p class="sc-note">填写外部系统传来的字段名。留空沿用表中提示的默认名；不同规则可为同一字段配置不同编码。保存仅影响本规则后续来件。</p>' +
+      (available ? table : '<p>此规则的二级分类暂不可用。</p>') +
+      '<p class="form-error sc-intake-code-error" role="alert"></p></div>',[
+        {label:'取消',run:close=>{close();focusListAction(view,'intake-codes',item.id);}},
+        ...(available ? [{label:'保存配置',primary:true,run:close=>{
+          if (!active(view)) return close();
+          const changes = Object.fromEntries(Array.from(modal.element.querySelectorAll('[data-intake-code-index]'),control=>
+            [rows[Number(control.dataset.intakeCodeIndex)].id,control.value]));
+          const result = applyListChange(view,item,catalog.saveIntakeCodes,changes);
+          if (result.error) {
+            modal.element.querySelector('[role="alert"]').textContent = result.error;
+            return;
+          }
+          close();
+          displayList(view);
+          focusListAction(view,'intake-codes',item.id);
+          DUI.toast('业务编码配置已保存');
+        }}] : [])
+      ],{stack:true,dismissible:true});
+    modal.element.querySelector('.d-dialog').classList.add('skynet-config','skynet-config-popup','sc-intake-codes-popup');
+    containDialogFocus(modal);
   }
 
   function editConfiguration(view,item) {

@@ -93,8 +93,8 @@
       "legacy=editor.scope.legacy||!editor.scope.brandId;\n    const dictionaryField=Object.hasOwn(value,'foundationDictionaryCode'), canReference=!importing&&!legacy&&!protectedField&&!mapping&&Boolean(model.foundationDictionary(editor.scope.brandId));\n    return \`\${stepHeading(1,mapping");
     replace("(value.type==='interface'?'interface-'+model.selectionMode(value):value.type)===key?'selected':''",
       "!dictionaryField&&(value.type==='interface'?'interface-'+model.selectionMode(value):value.type)===key?'selected':''");
-    replace(".join('')}</select></label></div><label class=\"field\"><span>业务编码",
-      ".join('')}\${canReference||dictionaryField?'<option value=\"foundation-dictionary\" '+(dictionaryField?'selected':'')+'>引用基础数据字典</option>':''}</select></label></div><label class=\"field\"><span>业务编码");
+    replace(".join('')}</select></label></div>\${importing?'':`<label class=\"field\"><span>业务编码",
+      ".join('')}\${canReference||dictionaryField?'<option value=\"foundation-dictionary\" '+(dictionaryField?'selected':'')+'>引用基础数据字典</option>':''}</select></label></div>\${importing?'':`<label class=\"field\"><span>业务编码");
     replace("${choice?\`<div class=\"business-fields-heading\"><h3>选项配置",
       "${dictionaryField?dictionaryFieldEditor(value,locks.locked):choice?\`<div class=\"business-fields-heading\"><h3>选项配置");
     replace("field:['label','type','businessKey','usage']",
