@@ -80,16 +80,20 @@
       {newCount:null,followCount:null};
   }
 
-  function seatCapacity(state, seat, additional = 1) {
+  function seatCapacity(state, seat, additional = 1, {newAssignment = true} = {}) {
     if (!seat || seat.enabled === false) return "坐席当前不可接单";
     if (seat.bindingState && seat.bindingState !== "已关联") return seat.bindingState;
     if (state.schedules?.[seat.id]?.[state.today] === "休息") return "今日休息";
     const shift = state.schedules?.[seat.id]?.[state.today];
-    const hours = window.DReview21Schedule?.shiftHours(state,shift) ??
+    const calendar = window.DReview21Schedule;
+    const hours = calendar ? calendar.shiftHours(state,shift) :
       {早班:['09:00','18:00'],中班:['12:00','21:00'],晚班:['14:00','23:00']}[shift];
+    if (shift && !hours) return "班次配置待核对";
     if (hours) {
       const now = new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());
       if (now < hours[0] || now >= hours[1]) return "当前不在班次时段";
+      const pause=calendar?.shiftBreak(state,shift);
+      if (newAssignment && pause && now>=pause[0] && now<pause[1]) return "当前是班次休息时间";
     }
     const max = seat.quotaMax;
     if (max !== null && max !== "" && max !== undefined) {
@@ -484,7 +488,7 @@
       </div>`;
     }
     const reason = record.skynet && predictiveTargetReason(record) ||
-      (contactBusy(state,record,true) ? contactWaitReason : seatCapacity(state, seat));
+      (contactBusy(state,record,true) ? contactWaitReason : seatCapacity(state, seat, 1, {newAssignment:!record.ownerId}));
     return `<div class="wb-call-tools" role="status"><strong>来电待接听</strong> <span>${e(record.name)} · ${e(record.phone)}</span>
       ${reason ? `<span class="muted">${e(reason)}</span>` : ""}
       <button type="button" class="button primary" data-wb-action="answer" data-record="${e(record.id)}" ${reason ? "disabled" : ""}>接听</button>
@@ -2415,7 +2419,7 @@
             ui.save(record.skynet ? "本次未接听，原培育轮次保留待重试" : "来电未接听，可由租户管理员重新分配",rollback);
             return;
           }
-          const reason = record.skynet && predictiveTargetReason(record) || seatCapacity(state, seat);
+          const reason = record.skynet && predictiveTargetReason(record) || seatCapacity(state, seat, 1, {newAssignment:!record.ownerId});
           const busy = nativePhoneBusy() || state.records.some(item => item.ownerId === seat.id && activeCalls.has(item.callState));
           if (reason || busy || contactBusy(state,record,true)) {
             ui.toast(reason || (busy ? "请先完成当前通话或回访" : contactWaitReason));

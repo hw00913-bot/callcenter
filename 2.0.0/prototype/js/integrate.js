@@ -330,7 +330,7 @@
         const rows=[
             ["姓名",c.account.name],["所属租户",seat.tenantName],["登录账号",seat.account || seat.bindingState],["坐席工号",seat.employeeNo],
             ["企微员工号",external.unavailable ? "待核对" : external.workWeChat || "未关联"],
-            ["今日班次",state.schedules[seat.id]?.[state.today] || "未配置"],
+            ["今日班次",window.DReview21Schedule?.shiftName(state,state.schedules[seat.id]?.[state.today]) || "未配置"],
             ["新增／继续跟进",newCount==null ? "待核对" : newCount+"／"+followCount],
             ["最大接收量／新增目标",(seat.quotaMax??"未配置")+"／"+(seat.quotaMin??"未配置")]
         ];

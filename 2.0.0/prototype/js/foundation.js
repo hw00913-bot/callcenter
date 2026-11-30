@@ -102,7 +102,7 @@
     const display = value => Number.isInteger(value) ? ui.esc(value) : '待核对';
     return `<tr><td><strong>${ui.esc(seat.name)}</strong><br><small class="muted">工号 ${ui.esc(seat.employeeNo || '—')}${seat.tenantName ? ` · ${ui.esc(seat.tenantName)}` : ''}</small>
       <br><small class="muted">${seat.account ? `登录账号 ${ui.esc(seat.account)}` : ui.esc(seat.bindingState || '未关联平台账号')}</small></td>
-      <td>${tag(ui, state.schedules?.[seat.id]?.[state.today] || '未配置')}</td><td>${condition}</td>
+      <td>${tag(ui, window.DReview21Schedule?.shiftName(state,state.schedules?.[seat.id]?.[state.today]) || '未配置')}</td><td>${condition}</td>
       <td>${configured ? `${ui.esc(maximum)}<small class="muted"> / ${ui.esc(minimum)}</small>` : '未配置'}</td>
       <td>${display(newCount)}<small class="muted"> / ${display(followCount)}</small></td>
       <td>${display(total)}${configured && hasCounts && total > maximum ? `<br>${tag(ui, `超出 ${total - maximum}`, 'warning')}` : ''}</td>

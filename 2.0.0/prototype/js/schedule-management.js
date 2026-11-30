@@ -3,18 +3,40 @@
   const page = 'PAGE-21001';
   const defaults = {早班:['09:00','18:00'],中班:['12:00','21:00'],晚班:['14:00','23:00']};
   const workingShifts = Object.keys(defaults);
-  const names = [...workingShifts,'休息'];
+  const restId = '休息';
+  const maxImportBytes = 2 * 1024 * 1024;
+  const newShiftId = () => 'shift-'+Array.from(crypto.getRandomValues(new Uint8Array(16)), v=>v.toString(16).padStart(2,'0')).join('');
+  const nameKey = value => String(value ?? '').trim().normalize('NFKC').toLowerCase();
   const validTime = value => typeof value==='string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
   const validHours = range => Array.isArray(range) && range.length===2 &&
     range.every(validTime) && range[0]<range[1];
-  function shiftHours(state,name,date=state?.today) {
-    if (!Object.hasOwn(defaults,name)) return null;
+  const legacyCatalog = (state,date) => {
     const history=state?.shiftHistory || [];
     const version=date<state?.today ? history.findLast(item=>item.effectiveOn<=date) || history[0] : null;
-    const saved=(version?.hours || state?.shiftHours)?.[name];
-    return [...(validHours(saved)?saved:defaults[name])];
+    const hours=version?.hours || state?.shiftHours;
+    return workingShifts.map((id,index)=>({id,name:id,
+      hours:[...(validHours(hours?.[id])?hours[id]:defaults[id])],breakTime:null,color:index}));
+  };
+  function catalogAt(state,date=state?.today) {
+    const history=state?.shiftCatalogHistory || [];
+    return history.findLast(v=>v.effectiveOn<=date)?.rows || legacyCatalog(state,date);
   }
-  window.DReview21Schedule={shiftHours};
+  function resolveShift(state,id,date) {
+    return catalogAt(state,date).find(item=>item.id===id) || null;
+  }
+  function shiftName(state,id,date) {
+    return id===restId ? restId : id ? resolveShift(state,id,date)?.name || '班次待核对' : '未配置';
+  }
+  function shiftHours(state,id,date) {
+    return resolveShift(state,id,date)?.hours || null;
+  }
+  function shiftBreak(state,id,date) {
+    return resolveShift(state,id,date)?.breakTime || null;
+  }
+  function references(state,id) {
+    return Object.values(state.schedules || {}).some(days=>Object.values(days || {}).includes(id));
+  }
+  window.DReview21Schedule={shiftHours,shiftName,shiftBreak};
   const views = new Map();
   const e = value => DUI.esc(value);
   const pad = value => String(value).padStart(2,'0');
@@ -28,10 +50,10 @@
   const canEdit = state => state.role==='admin' && DReview21.allowedScope(actor()) && DReview21.isAdmin(actor()) && actor()?.scope?.id===state.tenant && DApp.currentPage()===page;
   const seatsOf = state => state.seats.filter(s=>s.tenant===state.tenant && (state.role==='admin' || s.id===state.seatId));
   const shiftOf = (state,seat,date) => state.schedules?.[seat.id]?.[date] || '';
-  const displayShift = value => value || '未配置';
   function shiftLabel(state,shift,date) {
     const hours=shiftHours(state,shift,date);
-    return displayShift(shift)+(hours?'（'+hours.join('-')+'）':'');
+    const pause=shiftBreak(state,shift,date);
+    return shiftName(state,shift,date)+(hours?'（'+hours.join('-')+'）':'')+(pause?' · 休息 '+pause.join('-'):'');
   }
 
   function viewFor(state) {
@@ -46,7 +68,7 @@
       if (previous===shift) continue;
       state.schedules ||= {};
       (state.schedules[seat.id] ||= {})[date]=shift;
-      (state.changes ||= []).unshift({area:'排班',seatId:seat.id,tenant:state.tenant,date:state.today,detail:date+'：'+displayShift(previous)+' → '+shift});
+      (state.changes ||= []).unshift({area:'排班',seatId:seat.id,tenant:state.tenant,date:state.today,detail:date+'：'+shiftName(state,previous,date)+' → '+shiftName(state,shift,date)});
     }
   }
 
@@ -61,7 +83,9 @@
       const cells=dates.map(date=>{
         const shift=shiftOf(state,seat,date);
         const label=seat.name+' · '+date+' · '+shiftLabel(state,shift,date);
-        const style='schedule-shift shift-'+names.indexOf(shift), text=shift?e(shift.charAt(0)):'—';
+        const definition=resolveShift(state,shift,date);
+        const style='schedule-shift shift-'+(definition?.color ?? (shift===restId?3:-1));
+        const text=shift?e(shiftName(state,shift,date)):'—';
         const editable=canEdit(state)&&date>=state.today;
         return '<td class="'+(date===state.today?'is-today':'')+'">'+(editable
           ? '<button class="'+style+'" type="button" data-shift-seat="'+e(seat.id)+'" data-shift-date="'+date+'" title="'+e(label+'，点击切换班次')+'" aria-label="'+e(label+'，点击切换班次')+'">'+text+'</button>'
@@ -91,8 +115,8 @@
       '<button type="button" class="btn" data-schedule-shifts>'+(editable?'班次管理':'班次说明')+'</button>'+
       (editable?'<button type="button" class="btn" data-schedule-import>导入排班</button>':'')+
       '<button type="button" class="btn" data-schedule-export>导出排班</button></div></div></form>'+
-      '<div class="table-card schedule-legend"><span>图例：</span>'+names.map((name,index)=>
-        '<span class="schedule-legend-item"><i class="shift-'+index+'" aria-hidden="true"></i>'+e(shiftLabel(state,name))+'</span>'
+      '<div class="table-card schedule-legend"><span>图例：</span>'+[...catalogAt(state),{id:restId,color:3}].map(({id,color})=>
+        '<span class="schedule-legend-item"><i class="shift-'+color+'" aria-hidden="true"></i>'+e(shiftLabel(state,id))+'</span>'
       ).join('')+'<span class="schedule-muted">'+(editable?'点击今天及之后的日期切换班次':'仅展示本人排班')+' · 历史日期显示当日时段</span></div>'+
       scheduleTable(state,view);
   }
@@ -135,65 +159,111 @@
 
   function showShifts(state,ui) {
     const editable=canEdit(state), identity=actorKey();
-    const title=editable?'班次管理':'班次说明';
-    const note=editable?'保存后用于今天的后续分派和未来排班。历史日期保留当日时段。时间为北京时间。':'以下为当前班次时间。月表的历史日期显示当日时段。';
-    const rows=workingShifts.map((name,index)=>{
-      const [start,end]=shiftHours(state,name);
-      const readonly=editable?' required':' readonly';
-      return `<div class="schedule-shift-edit">
-        <span class="schedule-shift-name"><i class="shift-${index}" aria-hidden="true"></i>${e(name)}</span>
-        <input type="time" name="start-${index}" aria-label="${e(name)}开始时间" value="${e(start)}"${readonly}>
-        <span class="schedule-shift-separator" aria-hidden="true">至</span>
-        <input type="time" name="end-${index}" aria-label="${e(name)}结束时间" value="${e(end)}"${readonly}>
-      </div>`;
-    }).join('');
-    const actions=[{label:editable?'取消':'关闭',run:close=>close()}];
-    if(editable) actions.push({label:'保存',primary:true,run:save});
-    const modal=DUI.dialog(title,`<form class="schedule-shift-form" novalidate>
-      <p class="schedule-shift-note">${e(note)}</p>${rows}
-      <p class="form-error" role="alert" hidden></p></form>`,actions,{stack:true,dismissible:true});
-    modal.element.querySelector('.d-dialog').classList.add('schedule-shift-dialog');
+    const draft=catalogAt(state).map(row=>({...row}));
+    const removed=new Set();
+    let nextDraft=0;
+    const modal=DUI.dialog(editable?'班次管理':'班次说明',`<form class="schedule-shift-form" novalidate>
+      <p class="schedule-shift-note">班次可在不同日期重复选用。时间按北京时间，休息时间可不填。保存后不会自动给坐席排班。</p>
+      <div class="schedule-catalog-scroll"><table class="schedule-catalog">
+        <thead><tr><th>班次名称</th><th>班次时间</th><th>休息时间</th>${editable?'<th>操作</th>':''}</tr></thead>
+        <tbody data-shift-catalog></tbody></table></div>
+      ${editable?'<button type="button" class="btn schedule-add-shift" data-add-shift>＋ 添加班次</button>':''}
+      <p class="form-error" role="alert" hidden></p></form>`,[
+      {label:editable?'取消':'关闭',run:close=>close()},
+      ...(editable?[{label:'保存',primary:true,run:save}]:[])
+    ],{stack:true,dismissible:true});
+    modal.element.querySelector('.d-dialog').classList.add('schedule-shift-dialog','schedule-catalog-dialog');
     const form=modal.element.querySelector('form'), error=form.querySelector('.form-error');
-    form.onsubmit=event=>{event.preventDefault();modal.buttons[1]?.click();};
-    form.oninput=()=>{error.hidden=true;error.textContent='';};
-
-    function fail(message) {
-      error.textContent=message;
-      error.hidden=false;
+    const body=form.querySelector('[data-shift-catalog]');
+    function fail(message) { error.textContent=message;error.hidden=false; }
+    function clear() { error.hidden=true;error.textContent=''; }
+    function render() {
+      const field=(field,label,value,type='text')=>'<input type="'+type+'" data-edit-field="'+field+'" aria-label="'+label+'" value="'+e(value ?? '')+'"'+(field==='name'?' maxlength="40" placeholder="如 A 班"':'')+(editable?'':' readonly')+'>';
+      const pair=(prefix,label,range)=>'<div class="schedule-time-pair">'+field(prefix+'Start',label+'开始时间',range?.[0],'time')+'<span aria-hidden="true">至</span>'+field(prefix+'End',label+'结束时间',range?.[1],'time')+'</div>';
+      body.innerHTML=draft.map(row=>'<tr data-shift-row="'+e(row.id)+'"><td>'+field('name','班次名称',row.name)+'</td><td>'+pair('shift','班次',row.hours)+'</td><td>'+pair('break','休息',row.breakTime)+'</td>'+
+        (editable?'<td><button type="button" class="schedule-text-button" data-remove-shift'+(references(state,row.id)?' aria-disabled="true" title="已有排班引用"':'')+'>删除</button></td>':'')+'</tr>').join('')||
+        '<tr><td colspan="'+(editable?4:3)+'">暂无工作班次</td></tr>';
     }
+    function capture() {
+      for (const row of body.querySelectorAll('[data-shift-row]')) {
+        const item=draft.find(x=>x.id===row.dataset.shiftRow);
+        const get=key=>row.querySelector('[data-edit-field="'+key+'"]').value;
+        item.name=get('name');
+        item.hours=[get('shiftStart'),get('shiftEnd')];
+        const pause=[get('breakStart'),get('breakEnd')];
+        item.breakTime=pause.some(Boolean)?pause:null;
+      }
+    }
+    render();
+    form.oninput=clear;
+    form.onsubmit=event=>{event.preventDefault();modal.buttons[1]?.click();};
+    form.querySelector('[data-add-shift]')?.addEventListener('click',()=>{
+      capture();clear();
+      draft.push({id:'draft-'+(++nextDraft),name:'',hours:[],breakTime:null,color:4});
+      render();body.lastElementChild?.querySelector('input')?.focus();
+    });
+    body.onclick=event=>{
+      const remove=event.target.closest('[data-remove-shift]');
+      if(!editable || !remove)return;
+      const id=remove.closest('[data-shift-row]').dataset.shiftRow;
+      if(references(state,id))return fail('这个班次已有排班引用，不能删除。');
+      capture();clear();
+      if(!id.startsWith('draft-')) removed.add(id);
+      draft.splice(draft.findIndex(item=>item.id===id),1);render();
+    };
 
     function save(close) {
-      if(identity!==actorKey()||!canEdit(state)) {
-        fail('当前使用范围已变化，请重新打开班次管理。');
-        return;
+      if (identity!==actorKey() || !canEdit(state))return fail('当前使用范围已变化，请重新打开班次管理。');
+      if ([...removed].some(id=>references(state,id)))return fail('有班次已被排班引用，不能删除。');
+      capture();clear();
+      const seen=new Set([nameKey(restId),nameKey('未配置')]);
+      const saved=[];
+      for (const [index,item] of draft.entries()) {
+        const name=item.name.trim(), key=nameKey(name), prefix='第 '+(index+1)+' 行：';
+        if (!name || name.length>40 || /[\u0000-\u001f\u007f]/.test(name)) return fail(prefix+'请填写 1 至 40 个字符的班次名称。');
+        if (seen.has(key))return fail(prefix+'班次名称重复或是保留名称。');
+        // Keep legacy fixed names from pointing at a different saved shift after a rename.
+        if(workingShifts.some(id=>nameKey(id)===key && id!==item.id))return fail(prefix+'这个名称保留给原有班次。');
+        if (!validHours(item.hours))return fail(prefix+'请填写同一天内的有效班次时间，结束须晚于开始。');
+        if(item.breakTime&&(!validHours(item.breakTime)||item.breakTime[0]<item.hours[0]||item.breakTime[1]>item.hours[1]))
+          return fail(prefix+'休息起止须成对，且休息时间须在班次时间内。');
+        seen.add(key);
+        saved.push({...item,name,id:item.id.startsWith('draft-')?newShiftId():item.id});
       }
-      const next={};
-      for(const [index,name] of workingShifts.entries()) {
-        const start=form.elements['start-'+index], end=form.elements['end-'+index];
-        const range=[start.value,end.value];
-        if(!validHours(range)) {
-          fail(name+(!validTime(start.value)||!validTime(end.value)?'请填写完整的起止时间。':'结束时间须晚于开始时间。'));
-          (validTime(start.value)?end:start).focus();
-          return;
-        }
-        next[name]=range;
-      }
-      if(workingShifts.every(name=>next[name].join('-')===shiftHours(state,name).join('-'))) {
-        close();
-        return;
-      }
-      if(!ui.save('班次时间已更新。',()=>{
-        const history=state.shiftHistory ||= [{effectiveOn:'',hours:Object.fromEntries(workingShifts.map(name=>[name,shiftHours(state,name)]))}];
-        const version={effectiveOn:state.today,hours:next};
-        if (history.at(-1)?.effectiveOn===state.today) history[history.length-1]=version;
+      if(JSON.stringify(saved)===JSON.stringify(catalogAt(state)))return close();
+      if(!ui.save('班次配置已保存。',()=>{
+        const history=state.shiftCatalogHistory ||= [];
+        const version={effectiveOn:state.today,rows:saved};
+        if(history.at(-1)?.effectiveOn===state.today)history[history.length-1]=version;
         else history.push(version);
-        state.shiftHours=next;
-      })) {
-        fail(DReview21.saveFailure(state,'班次时间未保存，请重试。'));
-        return;
-      }
+      }))return fail(DReview21.saveFailure(state,'班次未保存，请重试。'));
       close();
       document.querySelector('#review21-schedule-content [data-schedule-shifts]')?.focus({preventScroll:true});
+    }
+  }
+
+  function chooseSchedule(state,ui,seat,date) {
+    const identity=actorKey(), previous=shiftOf(state,seat,date);
+    const choices=[...catalogAt(state,date),{id:restId,name:restId}];
+    const modal=DUI.dialog('选择日期班次',`<form class="schedule-shift-form">
+      <p class="schedule-shift-note">${e(seat.name)} · ${e(date)}</p>
+      <label class="field"><span>班次</span><select name="shift"><option value="">请选择</option>${choices.map(row=>
+        '<option value="'+e(row.id)+'"'+(previous===row.id?' selected':'')+'>'+e(shiftLabel(state,row.id,date))+'</option>').join('')}</select></label>
+      <p class="form-error" role="alert" hidden></p></form>`,[
+      {label:'取消',run:close=>close()},{label:'保存',primary:true,run:save}
+    ],{stack:true,dismissible:true});
+    const form=modal.element.querySelector('form'), error=form.querySelector('.form-error');
+    form.onsubmit=event=>{event.preventDefault();modal.buttons[1].click();};
+    function save(close) {
+      const shift=form.elements.shift.value;
+      const fail=message=>{error.textContent=message;error.hidden=false;};
+      if(identity!==actorKey()||!canEdit(state)||date<state.today)return fail('当前使用范围或可编辑日期已变化，请重新打开。');
+      if(shift!==restId&&!resolveShift(state,shift,date))return fail('请选择一个可用班次。');
+      if(shift===previous)return close();
+      if(!ui.save('已保存 '+seat.name+' · '+date+' · '+shiftName(state,shift,date)+'。',()=>applyShifts(state,[{seat,date,shift}])))
+        return fail(DReview21.saveFailure(state,'排班未保存，请重试。'));
+      close();
+      [...document.querySelectorAll('[data-shift-date]')].find(next=>next.dataset.shiftSeat===seat.id&&next.dataset.shiftDate===date)?.focus({preventScroll:true});
     }
   }
 
@@ -201,49 +271,186 @@
     const dates=daysOf(view.month);
     const heading='<tr><th>坐席账号</th><th>姓名</th>'+dates.map(d=>'<th>'+Number(d.slice(8))+'</th>').join('')+'</tr>';
     const rows=seatsOf(state).filter(s=>s.account).map(seat=>'<tr><td>'+e(seat.account)+'</td><td>'+e(seat.name)+'</td>'+
-      dates.map(date=>'<td>'+e(shiftLabel(state,shiftOf(state,seat,date),date))+'</td>').join('')+'</tr>').join('');
+      dates.map(date=>{
+        const id=shiftOf(state,seat,date), hours=shiftHours(state,id,date), pause=shiftBreak(state,id,date);
+        return '<td>'+e(shiftName(state,id,date)+(hours?'（'+hours.join('-')+'）':'')+(pause?' · 休息 '+pause.join('-'):''))+'</td>';
+      }).join('')+'</tr>').join('');
     if(!rows) return DUI.toast('当前没有可导出的已关联坐席。');
     const url=URL.createObjectURL(new Blob(['\ufeff<html><meta charset="utf-8"><body><table data-month="'+view.month+'">'+heading+rows+'</table></body></html>'],{type:'application/vnd.ms-excel;charset=utf-8'}));
     const link=document.createElement('a');link.href=url;link.download='坐席排班_'+view.month+'.xls';link.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
 
+  async function scheduleFiles() {
+    let files=()=>document.querySelector('iframe[data-native-module="cloud"]')?.contentWindow?.DImportFiles;
+    if(!files())await DModuleHost.prepareIntegration();
+    const utility=files();
+    if(!utility)throw Error('文件服务暂不可用，请重新打开排班管理。');
+    return utility;
+  }
+
+  async function readScheduleFile(file) {
+    if(!file || !/\.(xlsx|xls)$/i.test(file.name)||file.size>maxImportBytes)
+      throw Error('请选择不超过 2 MB 的 .xlsx 模板或原系统导出的 .xls。');
+    if(/\.xlsx$/i.test(file.name))return await (await scheduleFiles()).readFile(file,{maxBytes:maxImportBytes});
+    const source=document.createElement('template');
+    source.innerHTML=await file.text();
+    const table=source.content.querySelector('table');
+    if(!table)throw Error('未识别原系统导出的排班表，请使用 .xlsx 模板。');
+    return {rows:Array.from(table.rows,r=>Array.from(r.cells,c=>c.textContent.trim())),
+      month:table.dataset.month || /\d{4}-\d{2}/.exec(file.name)?.[0],format:'xls'};
+  }
+
+  const sheetAccountHeader = month => '坐席账号/'+month;
+  const scoreHeader = '业绩评分（总分100）';
+  const dayHeaders = dates => dates.map(date=>date.slice(8)+'日');
+  const isReferenceSheet = head => /^坐席账号\/\d{4}-\d{2}$/.test(String(head?.[0]??'').trim());
+  async function referenceTemplate(month,seats) {
+    const dates=daysOf(month);
+    const rows=[[sheetAccountHeader(month),scoreHeader,...dayHeaders(dates)],
+      ...seats.map(seat=>[seat.account+'/'+seat.name,seat.performanceScore??'',...dates.map(()=> '')])];
+    const root=document.querySelector('iframe[data-native-module="cloud"]')?.contentWindow;
+    if(!root?.JSZip)throw Error('文件服务暂不可用，请重新打开排班管理。');
+    const zip=new root.JSZip(), main='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+    const rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const pkg='http://schemas.openxmlformats.org/package/2006/relationships';
+    const xml=value=>String(value??'').replace(/[&<>]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[ch]));
+    const col=index=>index<26?String.fromCharCode(65+index):'A'+String.fromCharCode(65+index-26);
+    zip.file('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
+    zip.file('_rels/.rels','<Relationships xmlns="'+pkg+'"><Relationship Id="rId1" Type="'+rel+'/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+    zip.file('xl/workbook.xml','<workbook xmlns="'+main+'" xmlns:r="'+rel+'"><sheets><sheet name="客服值班表" sheetId="1" r:id="rId1"/></sheets></workbook>');
+    zip.file('xl/_rels/workbook.xml.rels','<Relationships xmlns="'+pkg+'"><Relationship Id="rId1" Type="'+rel+'/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="'+rel+'/styles" Target="styles.xml"/></Relationships>');
+    zip.file('xl/styles.xml','<styleSheet xmlns="'+main+'"><fonts count="2"><font><sz val="11"/><name val="宋体"/></font><font><b/><sz val="11"/><name val="宋体"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFBFBFBF"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border/><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf><xf numFmtId="49" fontId="1" fillId="2" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>');
+    const cells=rows.map((row,i)=>'<row r="'+(i+1)+'">'+row.map((value,j)=>'<c r="'+col(j)+(i+1)+'" s="'+(i?1:2)+'" t="inlineStr"><is><t xml:space="preserve">'+xml(value)+'</t></is></c>').join('')+'</row>').join('');
+    zip.file('xl/worksheets/sheet1.xml','<worksheet xmlns="'+main+'"><dimension ref="A1:'+col(rows[0].length-1)+rows.length+'"/><sheetFormatPr defaultRowHeight="16"/><cols><col min="1" max="1" width="37" customWidth="1"/><col min="2" max="2" width="25" customWidth="1"/><col min="3" max="'+rows[0].length+'" width="5" customWidth="1"/></cols><sheetData>'+cells+'</sheetData></worksheet>');
+    return {fileName:'坐席排班导入模板_'+month+'.xlsx',bytes:await zip.generateAsync({type:'uint8array',compression:'DEFLATE'}),mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+  }
+
+  function classifySchedule(state,month,data,targetShift) {
+    const dates=daysOf(month), clean=value=>String(value??'').trim();
+    const [head,...rows]=data.rows;
+    const reference=isReferenceSheet(head);
+    const rowShift=!reference&&clean(head?.[2])==='班次';
+    const usesY=reference||rowShift;
+    const offset=rowShift?3:2;
+    const datesExpected=reference?dayHeaders(dates):rowShift?dates:dates.map(d=>String(Number(d.slice(8))));
+    const legacyMonth=data.month || /\d{4}-\d{2}/.exec(data.fileName || '')?.[0];
+    if(reference?clean(head[0])!==sheetAccountHeader(month):!rowShift&&legacyMonth!==month)
+      throw Error('文件月份与当前月份不一致。');
+    if((reference?clean(head[1]).replace(/\s/g,'')!==scoreHeader:clean(head?.[0])!=='坐席账号'||clean(head?.[1])!=='姓名')||
+       head.length!==offset+dates.length||
+       datesExpected.some((date,index)=>date!==clean(head[index+offset])))
+      throw Error('文件表头与所选 '+month+' 月份不一致，请重新下载模板。');
+    const byAccount=new Map();
+    for(const seat of seatsOf(state))if(seat.account){
+      const key=clean(seat.account);
+      byAccount.set(key,[...(byAccount.get(key)||[]),seat]);
+    }
+    const seen=new Set(), legacyAccounts=new Set(), changes=[];
+    let skipped=0;
+    function byName(text,date) {
+      if(text===restId)return restId;
+      const key=nameKey(text), options=catalogAt(state,date);
+      if(!usesY&&workingShifts.includes(text)&&options.some(row=>row.id===text))return text;
+      return options.find(row=>nameKey(row.name)===key)?.id;
+    }
+    rows.forEach((row,index)=>{
+      const values=Array.from(row,clean);
+      if(!values.some(Boolean))return;
+      const combined=values[0]||'';
+      const account=reference?clean(combined.split('/')[0]):combined;
+      const label='第 '+(index+2)+' 行'+(account?'（'+account+'）':'');
+      const matching=byAccount.get(account)||[];
+      if(matching.length!==1)throw Error(label+'：坐席账号不存在或不在当前范围。');
+      if(values.slice(head.length).some(Boolean))throw Error(label+'：超出模板的日期列。');
+      if(!usesY && legacyAccounts.has(account))throw Error(label+'：旧版排班表不能有重复坐席行。');
+      legacyAccounts.add(account);
+      dates.forEach((date,i)=>{
+        const value=values[i+offset]||'';
+        if(!value||(!usesY&&value==='未配置'))return;
+        if(date<state.today){skipped++;return;}
+        const position=label+'，'+date+'：';
+        if(usesY && value.toUpperCase()!=='Y')throw Error(position+'日期格只能填 Y 或留空。');
+        const text=rowShift?values[2]:value.replace(/ · 休息 \d{2}:\d{2}-\d{2}:\d{2}$/,'').replace(/（\d{2}:\d{2}-\d{2}:\d{2}）$/,'');
+        const shift=reference?(targetShift===restId||resolveShift(state,targetShift,date)?targetShift:''):byName(text,date);
+        if(!shift)throw Error(reference?'请先选择本次导入使用的班次。':position+'班次不存在，请使用本租户当前班次名称。');
+        const key=JSON.stringify([matching[0].id,date]);
+        if(seen.has(key))throw Error(position+'同一坐席同一天只能标记一个班次。');
+        seen.add(key);
+        if(shiftOf(state,matching[0],date)!==shift)changes.push({seat:matching[0],date,shift});
+      });
+    });
+    return {changes,skipped};
+  }
+
   function importSchedule(state,view,ui) {
-    const identity=actorKey(), month=view.month, dates=daysOf(month);
-    const modal=DUI.dialog('导入排班','<p>请使用当前月份导出的 .xls 表格。仅更新今天及之后的已配置班次，空白和「未配置」表示跳过。</p><label class="field"><span>排班文件</span><input type="file" accept=".xls"></label><p class="form-error" role="alert"></p>',[
-      {label:'取消',run:close=>close()},
-      {label:'确认导入',primary:true,run:async (close,button)=>{
-        const error=modal.element.querySelector('.form-error'), file=modal.element.querySelector('input').files[0];
-        if(!file||!/\.xls$/i.test(file.name)||file.size>2000000){error.textContent='请选择小于 2 MB 的 .xls 排班表。';return;}
-        button.disabled=true;
-        try{
-          const source=document.createElement('template');source.innerHTML=await file.text();
-          if(!modal.element.isConnected||actorKey()!==identity||!canEdit(state)||view.month!==month) return;
-          const table=source.content.querySelector('table');
-          const filenameMonth=/\d{4}-\d{2}/.exec(file.name)?.[0];
-          if((table?.dataset.month||filenameMonth)!==month) throw Error('文件月份与当前月份不一致。');
-          const rows=Array.from(table?.rows||[]);
-          const headers=Array.from(rows.shift()?.cells||[],cell=>cell.textContent.trim());
-          if(headers[0]!=='坐席账号'||headers[1]!=='姓名'||headers.length!==dates.length+2||headers.slice(2).some((v,i)=>v!==String(i+1))) throw Error('文件表头与当前月排班模板不一致。');
-          const seats=seatsOf(state), seen=new Set(), changes=[];
-          for(const row of rows){
-            const cells=Array.from(row.cells,cell=>cell.textContent.trim()), account=cells[0];
-            const matches=seats.filter(s=>s.account===account);
-            if(!account||matches.length!==1||seen.has(account)||cells.length!==headers.length) throw Error('存在重复、无权限或格式不完整的坐席行。');
-            seen.add(account);
-            cells.slice(2).forEach((value,i)=>{
-              const shift=value.replace(/（\d{2}:\d{2}-\d{2}:\d{2}）$/,'');
-              if(!shift||shift==='未配置')return;
-              if(!names.includes(shift))throw Error(account+' 第 '+(i+1)+' 日的班次无效。');
-              if(dates[i]>=state.today)changes.push({seat:matches[0],date:dates[i],shift});
-            });
-          }
-          const updates=changes.filter(({seat,date,shift})=>shiftOf(state,seat,date)!==shift);
-          if(!updates.length){close();ui.toast('文件中没有需要更新的班次。');return;}
-          if(ui.save('已导入 '+updates.length+' 项班次安排。',()=>applyShifts(state,updates)))close();
-        }catch(err){error.textContent=err.message;}finally{button.disabled=false;}
-      }}
-    ]);
+    const identity=actorKey(), month=view.month;
+    const modal=DUI.dialog('客服值班表导入',`<div class="schedule-import-form">
+      <ol>
+        <li>排班表以月份为维度，且只能更新 <strong class="schedule-import-emphasis">当月当日(包括)之后</strong> 的排班数据；</li>
+        <li>坐席账号若不在【坐席管理】列表中，导入失败；</li>
+        <li>可先选择月份，再进入此界面 <button type="button" class="schedule-text-button" data-download-schedule>下载导入模板</button>，系统会根据月份生成日期表头，坐席账号为当前坐席组账号数据；</li>
+        <li>请按模板导入，值班日期请填 <strong class="schedule-import-emphasis">Y</strong>，不值班留白即可。</li>
+        <li>请在下方上传已维护的客服值班表，点击【导入】后，系统会直接更新值班数据。</li>
+      </ol>
+      <div class="schedule-file-row"><label class="btn schedule-file-button"><span aria-hidden="true">↑</span> 选择文件<input type="file" aria-label="选择文件" accept=".xlsx,.xls"></label><span data-schedule-file-name></span></div>
+      <div data-import-target hidden><label class="field"><span>本次导入班次</span><select aria-label="本次导入班次"><option value="">请选择</option>${[...catalogAt(state),{id:restId,name:restId}].map(row=>'<option value="'+e(row.id)+'">'+e(row.name)+'</option>').join('')}</select></label><small>表格中的 Y 将统一排为此班次；不同班次可分开导入。留白不修改已有排班。</small></div>
+      <p class="form-error" role="alert" hidden></p></div>`,[
+      {label:'取消',run:close=>close()},{label:'导入',primary:true,run:upload}
+    ],{stack:true,dismissible:true});
+    modal.element.querySelector('.d-dialog').classList.add('schedule-shift-dialog','schedule-import-dialog');
+    const error=modal.element.querySelector('.form-error');
+    const input=modal.element.querySelector('input');
+    const scope=()=>modal.element.isConnected && actorKey()===identity && canEdit(state) && view.month===month;
+    const fail=message=>{error.textContent=message;error.hidden=!message;};
+    const target=modal.element.querySelector('[data-import-target]');
+    const select=target.querySelector('select');
+    const fileName=modal.element.querySelector('[data-schedule-file-name]');
+    let activeFile, pendingRead;
+    function readSelected(file) {
+      if(activeFile===file&&pendingRead)return pendingRead;
+      activeFile=file;
+      pendingRead=readScheduleFile(file);
+      return pendingRead;
+    }
+    input.onchange=async ()=>{
+      const chosen=input.files[0];
+      target.hidden=true;select.value='';fail('');
+      fileName.textContent=chosen?.name||'';
+      if(!chosen)return;
+      try {
+        const data=await readSelected(chosen);
+        if(scope()&&input.files[0]===chosen)target.hidden=!isReferenceSheet(data.rows[0]);
+      } catch(err) { if(scope()&&input.files[0]===chosen)fail(err.message); }
+    };
+    select.onchange=()=>fail('');
+    const download=modal.element.querySelector('[data-download-schedule]');
+    download.onclick=async ()=>{
+      download.disabled=true;fail('');
+      try {
+        const utility=await scheduleFiles();
+        if(!scope())return;
+        const seats=seatsOf(state).filter(seat=>seat.account);
+        if(!seats.length)throw Error('当前没有可生成模板的已关联坐席。');
+        const file=await referenceTemplate(month,seats);
+        if(scope())utility.save(file);
+      }catch(err){if(scope())fail(err.message);}
+      finally{download.disabled=false;}
+    };
+    async function upload(close,button) {
+      const file=input.files[0];button.disabled=true;input.disabled=true;fail('');
+      try {
+        const data=await readSelected(file);
+        if(!scope())return;
+        target.hidden=!isReferenceSheet(data.rows[0]);
+        const {changes,skipped}=classifySchedule(state,month,data,select.value);
+        const suffix=skipped?'历史日期 '+skipped+' 项未改动。':'';
+        if(!changes.length){close();ui.toast('文件中没有需要更新的班次。'+suffix);return;}
+        if(ui.save('已导入 '+changes.length+' 项班次安排。'+suffix,()=>applyShifts(state,changes)))close();
+        else fail(DReview21.saveFailure(state,'未导入，请重新核对后再试。'));
+      }catch(err){if(scope())fail(err.message);}
+      finally{button.disabled=false;input.disabled=false;}
+    }
   }
 
   window.reviewSections.schedule={
@@ -280,10 +487,8 @@
         if(!button||!canEdit(state))return;
         const seat=seatsOf(state).find(row=>row.id===button.dataset.shiftSeat), date=button.dataset.shiftDate;
         if(!seat||date<state.today||!daysOf(view.month).includes(date))return;
-        const shift=names[(names.indexOf(shiftOf(state,seat,date))+1)%names.length];
         view.scroll=scroll.scrollLeft;
-        if(!ui.save('已保存 '+seat.name+' · '+date+' · '+shift+'。',()=>applyShifts(state,[{seat,date,shift}])))return;
-        Array.from(root.querySelectorAll('[data-shift-date]')).find(next=>next.dataset.shiftSeat===seat.id&&next.dataset.shiftDate===date)?.focus({preventScroll:true});
+        chooseSchedule(state,ui,seat,date);
       };
     }
   };

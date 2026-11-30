@@ -144,7 +144,7 @@
   }
 
   function listSignature(state,rows) {
-    return JSON.stringify([rows,state.seats,state.seatModes,state.schedules]);
+    return JSON.stringify([rows,state.seats,state.seatModes,state.schedules,state.shiftCatalogHistory,state.shiftHours]);
   }
 
   function draw(entry,rows=taskRows(entry)) {
