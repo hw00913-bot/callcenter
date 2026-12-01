@@ -3,7 +3,8 @@
 
   const tabs = [...document.querySelectorAll('.review-view-tabs [role="tab"]')];
   const workspace = document.getElementById('workspace');
-  const changes = document.getElementById('release-changes');
+  const views = ['prototype', 'changes', 'ownership'];
+  const panels = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')));
   const prototypeLayers = [workspace, document.getElementById('dialog-root'), document.getElementById('toast-root')];
   const search = document.getElementById('release-search');
   const type = document.getElementById('release-type');
@@ -97,31 +98,32 @@
 
   const menuObserver = new MutationObserver(renderTable);
 
-  function showChanges(show) {
+  function showView(index) {
     menuObserver.disconnect();
-    if (show) {
+    if (views[index] === 'changes') {
       renderTable();
       // A restored session can finish loading its seat and authorized menus after this view opens.
       const menu = document.getElementById('main-nav');
       if (menu) menuObserver.observe(menu, {childList: true});
     }
-    document.body.dataset.reviewView = show ? 'changes' : 'prototype';
-    prototypeLayers.forEach(layer => { layer.inert = show; });
-    changes.hidden = !show;
-    tabs.forEach((tab, index) => {
-      const selected = index === Number(show);
+    document.body.dataset.reviewView = views[index];
+    prototypeLayers.forEach(layer => { layer.inert = index !== 0; });
+    panels.slice(1).forEach((panel, position) => { panel.hidden = position + 1 !== index; });
+    tabs.forEach((tab, position) => {
+      const selected = position === index;
       tab.setAttribute('aria-selected', String(selected));
       tab.tabIndex = selected ? 0 : -1;
     });
   }
 
   tabs.forEach((tab, index) => {
-    tab.addEventListener('click', () => showChanges(index === 1));
+    tab.addEventListener('click', () => showView(index));
     tab.addEventListener('keydown', event => {
-      const next = {ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1}[event.key];
+      const next = {ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1}[event.key];
       if (next === undefined) return;
       event.preventDefault();
-      showChanges(next === 1);
+      showView(next);
       tabs[next].focus();
     });
   });
@@ -141,10 +143,11 @@
     const button = event.target.closest('[data-release-page]');
     const id = button?.dataset.releasePage;
     if (!id || !canOpen(id)) return;
-    showChanges(false);
+    showView(0);
     tabs[0].focus();
     window.DApp.openPage(id, {menuEntry:true});
   });
 
-  if (new URLSearchParams(location.search).get('view') === 'changes') showChanges(true);
+  const initialView = views.indexOf(new URLSearchParams(location.search).get('view'));
+  if (initialView > 0) showView(initialView);
 })();

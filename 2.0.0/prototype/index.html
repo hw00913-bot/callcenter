@@ -6,10 +6,10 @@
 <link rel="stylesheet" href="base/assets/css/global.css?v=a7b1e5f265"><link rel="stylesheet" href="base/assets/css/shared-forms.css?v=cd2247fa57"><link rel="stylesheet" href="base/assets/css/app.css?v=cd2cf76f68">
 <link rel="stylesheet" href="base/assets/css/cloud-ui.css?v=47e190e97d">
 <link rel="stylesheet" href="base/assets/css/login.css?v=5237af49c8">
-<link rel="stylesheet" href="assets/integrated.css?v=3b6ee6322e">
+<link rel="stylesheet" href="assets/integrated.css?v=19e3f13948">
 <link rel="stylesheet" href="assets/schedule-management.css?v=795293ca3e">
 <link rel="stylesheet" href="assets/operations.css?v=3876508486">
-<link rel="stylesheet" href="assets/release-changes.css?v=dbcee7ee09">
+<link rel="stylesheet" href="assets/release-changes.css?v=7774bf50e6">
 <link rel="stylesheet" href="assets/foundation-dictionary.css?v=66f3f90367">
 <link rel="stylesheet" href="assets/quality-inspection-dashboard.css?v=9d98f38e12">
 <link rel="stylesheet" href="assets/quality-inspection-insights.css?v=ae3eda9492">
@@ -30,6 +30,7 @@
   <div class="review-view-tabs" role="tablist" aria-label="评审视图">
     <button type="button" id="prototype-tab" role="tab" aria-controls="workspace" aria-selected="true">原型</button>
     <button type="button" id="release-changes-tab" role="tab" aria-controls="release-changes" aria-selected="false" tabindex="-1">变更对比</button>
+    <button type="button" id="module-ownership-tab" role="tab" aria-controls="module-ownership" aria-selected="false" tabindex="-1">模块归属</button>
   </div>
 </header>
 <div class="review-view-area">
@@ -70,6 +71,35 @@
             <th scope="col">2.0.0 当前变化</th><th scope="col">2.0.0 原型位置</th>
           </tr></thead>
           <tbody id="release-rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+  <section id="module-ownership" role="tabpanel" aria-labelledby="module-ownership-tab" tabindex="0" hidden>
+    <div class="release-content">
+      <header class="release-heading">
+        <div>
+          <p class="release-versions">2.0.0 · 评审说明</p>
+          <h1>模块归属与权限关系</h1>
+          <p>按 AI 外呼、云外呼和公共模块划分，分别说明当前谁能用、哪些条件拟调整。</p>
+        </div>
+      </header>
+      <p class="ownership-note">租户开通模块后，才可分别授予成员 AI 外呼或云呼叫权限。授权后仍按角色和租户／品牌数据范围校验。本表不改变账号授权。</p>
+      <div class="release-table-scroll" role="region" aria-label="模块归属与权限对照表" tabindex="0">
+        <table class="release-table ownership-table">
+          <colgroup><col><col><col><col></colgroup>
+          <thead><tr><th scope="col">模块或功能</th><th scope="col">业务归属</th><th scope="col">当前原型授权条件</th><th scope="col">拟调整条件</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">AI 外呼任务、场景、标签、黑名单、通话与回访记录、用量和报表</th><td>AI 外呼</td><td>租户开通 AI 外呼，成员获 AI 授权，再按角色及数据范围判断。</td><td>沿用现状。</td></tr>
+            <tr><th scope="row">AI 充值管理</th><td>AI 外呼</td><td>仅超管；办理时还要核对租户、AI 服务账户和授权范围。</td><td>沿用现状；普通成员的 AI 授权不包含充值。</td></tr>
+            <tr><th scope="row">人工／预外呼电话操作</th><td>云外呼</td><td>云呼叫开通、成员获云呼叫授权并具备角色权限；本人电话操作还要关联有效坐席。</td><td>沿用现状；AI 授权不包含电话登录、拨打或接听。</td></tr>
+            <tr><th scope="row">预外呼任务、坐席管理与排班、外呼组与队列、话务资源、云话单及报表</th><td>云外呼</td><td>按云呼叫模块、角色和当前授权范围开放；管理页面与电话操作分别校验。</td><td>沿用现状。</td></tr>
+            <tr><th scope="row">质检看板、明细、申诉及词库</th><td>当前主要覆盖云外呼／坐席通话</td><td>按质检角色和当前租户范围判断；坐席申诉按本人及坐席资格，词库按管理权限。</td><td>不随云呼叫开关一刀切，也不代表 AI 话单已接入。</td></tr>
+            <tr><th scope="row">导入批次、业务名单、客户档案</th><td>公共培育</td><td>当前原型依赖云呼叫授权。只开 AI 外呼的成员即使有相应角色，也看不到这三个入口。</td><td>已确认、待实现：只开 AI 外呼也可用这三项，不要求开云呼叫；仍按租户和成员角色管控。</td></tr>
+            <tr><th scope="row">分配规则、培育策略、下发配置及业务字段规则</th><td>公共培育</td><td>配置入口按角色及租户／品牌范围开放；当前原型的分配规则配置还依赖云呼叫授权。</td><td>本次不改。</td></tr>
+            <tr><th scope="row">培育工作台的回访、企微跟进、待下发；分配、下发及填单审核</th><td>公共培育</td><td>坐席作业入口仍受云呼叫授权和坐席绑定限制；审核入口另按对应管理角色和权限判断。</td><td>工作台非电话操作是否独立开放，另行确认，本次不改。</td></tr>
+            <tr><th scope="row">账号／租户／品牌、字典、应用接入、智能体关联</th><td>公共平台</td><td>各入口按角色、组织范围及功能条件开放；字典、应用和智能体另有适用范围。</td><td>沿用现状；不新增第三个模块授权选项。</td></tr>
+          </tbody>
         </table>
       </div>
     </div>
@@ -166,7 +196,7 @@
 <script src="js/menu-layout.js?v=7939d345e3"></script>
 <script src="base/js/app.js?v=ff05912283"></script>
 <script src="js/release-changes-data.js?v=ec3de3b753"></script>
-<script src="js/release-changes.js?v=65ee37049c"></script>
+<script src="js/release-changes.js?v=454cf9e521"></script>
 <script src="./版本清单.js" data-project-version-index></script>
   <script src="js/delivery-nav.js"></script>
 </body></html>
