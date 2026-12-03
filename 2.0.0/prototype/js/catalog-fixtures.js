@@ -313,6 +313,31 @@
       "    if(editor.kind==='category'&&key==='familyId'){\n      const lock=model.businessFamilyLocks(editor.values.id,editor.scope);\n      if((editor.scope.legacy&&!editor.creating)||lock.locked)return error(lock.reason||'旧目录保留原一级分类');\n      const info=model.families(editor.scope);\n      if(!info.ok||!info.rows.some(row=>row.id===value))return error('请选择有效的一级分类');\n    }");
     replace("['id','label','codeLabel','prefix','enabled','fields','importFields','businessFamily']",
       "['id','label','codeLabel','prefix','enabled','fields','importFields','businessFamily','familyId']");
+
+    // Category preview uses the same tab, settings grid, and form as category editing.
+    const categoryPreview = html.match(/    if\(editor\.previewOnly\) \{\n      const imports=.*\n      return '<div class="business-form-preview">.*\n    \}\n(?=    const fields=resolvedFields\(editor\.values,data\);)/);
+    if(!categoryPreview)throw new Error('业务分类预览位置无法确定');
+    replace(categoryPreview[0],'');
+    replace("if(!isActive()||editor.previewOnly||editor.kind!=='category'||!['IMPORT','FOLLOWUP'].includes(usage))return;",
+      "if(!isActive()||editor.kind!=='category'||!['IMPORT','FOLLOWUP'].includes(usage))return;");
+    replace("    const title=editor.previewOnly?'表单预览'",
+      "    const standalonePreview=editor.previewOnly&&editor.kind==='field';\n    const title=editor.previewOnly?'表单预览'");
+    replace("const saveHint=editor.kind==='category'?",
+      "const saveHint=editor.previewOnly?'表单可试填，关闭后清空试填内容。':editor.kind==='category'?");
+    replace("${editor.previewOnly?'':'<p class=\"business-config-editor-hint\">",
+      "${standalonePreview?'':'<p class=\"business-config-editor-hint\">");
+    replace("${editor.previewOnly?'preview-only':''}","${standalonePreview?'preview-only':''}");
+    replace("${editor.previewOnly?'':`<div class=\"business-category-settings\">",
+      "${standalonePreview?'':`<div class=\"business-category-settings\">");
+    replace("editor.previewOnly?'large':'wide',{objectKey:'business-config-editor'",
+      "standalonePreview?'large':'wide',{objectKey:'business-config-editor'");
+    replace("    const layer=document.getElementById(layerId);\n    const restoreView=()=>{",`    const layer=document.getElementById(layerId);
+    if(editor.previewOnly&&editor.kind==='category') {
+      const settings=layer?.querySelector('.business-category-settings');
+      settings?.querySelectorAll('input:not([type="checkbox"]), textarea').forEach(control=>{control.readOnly=true;});
+      settings?.querySelectorAll('input[type="checkbox"], select, button:not([role="tab"])').forEach(control=>{control.disabled=true;});
+    }
+    const restoreView=()=>{`);
     return html;
   }
   window.DReview21Catalog={mount,lastError:''};
