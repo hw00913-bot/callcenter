@@ -449,9 +449,10 @@
 
   function cleaningFields(draft,context,book,inFlow) {
     const {cleaning,categoryId} = draft;
+    const {sameNumber} = cleaning;
     const profile = catalog.intakeFieldProfile(context,categoryId);
     const reachesNurture = [cleaning.onMatch,cleaning.onMismatch].includes('sameNumber');
-    const matchSummary = cleaning.sameNumber.matchAction === 'firstOnly' ? '窗口内其余同号码来件关联首条的培育任务。' :
+    const matchSummary = sameNumber.matchAction === 'firstOnly' ? '窗口内后续同号来件关联首条的培育任务。' :
       '窗口内同号码来件全部继续处理。';
     const nurture = !inFlow && reachesNurture ?
       '<div class="sc-grid">' + select(['cleaning','nurtureTemplateId'],cleaning.nurtureTemplateId,'进入的培育模板',
@@ -468,14 +469,16 @@
       inTransitFilter(false,draft.inTransitFilter) +
       '<section class="sc-block" data-config-node="sameNumber" tabindex="-1"><div class="sc-section-head">' +
       scopeHeading('同号过滤配置','skynet-same-number-scope-tip',
-        '在途过滤放行后，按本租户、同品牌、同二级分类和同一分配规则 ID 查同号。窗口从首笔建任务来件的留资时间起算，同一规则升级版本仍按原 ID 判断。') +
+        '在途过滤放行后，按本租户、同品牌、同二级分类和同一分配规则 ID 查同号。同一规则升级版本仍按原 ID 判断。') +
       '<span class="sc-note">按留资时间比较</span></div>' +
       '<div class="sc-grid">' +
-      select(['cleaning','sameNumber','windowMinutes'],String(cleaning.sameNumber.windowMinutes),'留资时间窗口',catalog.sameNumberWindows) +
-      select(['cleaning','sameNumber','matchAction'],cleaning.sameNumber.matchAction,'窗口内已有同号来件',
+      select(['cleaning','sameNumber','windowBasis'],sameNumber.windowBasis ?? 'first','窗口起算依据',catalog.sameNumberBases) +
+      input(['cleaning','sameNumber','windowMinutes'],sameNumber.windowMinutes ?? '','留资时间窗口（分钟）',
+        {type:'number',min:1,max:Number.MAX_SAFE_INTEGER,inputMode:'numeric',placeholder:'请输入正整数'}) +
+      select(['cleaning','sameNumber','matchAction'],sameNumber.matchAction,'窗口内已有同号来件',
         catalog.sameNumberActions,'cleaning-action') +
-      '</div><p class="sc-node-source">各分配规则独立计时，以本规则首条生成培育任务的来件留资时间为起点。' +
-      e(matchSummary) + '窗口内无同号码来件时可继续处理。通过过滤的新来件建立培育任务，并使用绑定模板选择首轮策略。</p>' +
+      '</div><p class="sc-node-source">基于首条来件时，以该窗口首条建任务的来件为起点。基于上一条来件时，以最近一条纳入该窗口的同号来件为起点。' +
+      e(matchSummary) + '达到窗口时长后，来件可继续处理并开启新窗口。</p>' +
       nurture + '</section></div>';
   }
 
@@ -2534,9 +2537,9 @@
       const element = event.target;
       if (!element.dataset.configPath || element.dataset.configReactive) return;
       const path = JSON.parse(element.dataset.configPath);
-      const numeric = element.type === 'number' || path.at(-1) === 'windowMinutes';
-      const value = element.type === 'checkbox' ? element.checked : path.at(-1)==='coldWindowDays' && element.value==='' ?
-        '' : numeric ? Number(element.value) : element.value;
+      const keepBlank = ['coldWindowDays','windowMinutes'].includes(path.at(-1)) && element.value === '';
+      const value = element.type === 'checkbox' ? element.checked :
+        element.type === 'number' && !keepBlank ? Number(element.value) : element.value;
       if (path[0] === 'handlingByKind') initializeDeliveryHandling(view.draft)[path[1]] ||= emptyDeliveryHandling();
       setPath(view.draft,path,value);
       if (path.at(-1)==='value' || typeof path.at(-1)==='number' && path.at(-2)==='value') {

@@ -101,11 +101,14 @@
 
   function overview(view) {
     const {enters,nurture,delivery} = relationship(view);
-    const {cleaning} = view.rule;
+    const {sameNumber} = view.rule.cleaning;
     const stop = '<span class="sf-muted">流入规则结束本次处理</span>';
-    const windowLabel = catalog.sameNumberWindows.find(window => Number(window.value) === cleaning.sameNumber.windowMinutes)?.label;
+    const basis = catalog.sameNumberBases.find(item => item.value === (sameNumber.windowBasis ?? 'first'));
+    const minutes = Number(sameNumber.windowMinutes);
+    const windowLabel = ['在途过滤 → 同号过滤',basis?.label,
+      Number.isSafeInteger(minutes) && minutes > 0 ? minutes + ' 分钟' : ''].filter(Boolean).join(' · ');
     return '<div class="sf-chain-card"><span class="sf-chain-label">来件清洗</span>' +
-      templateText(view,'rules',view.rule) + '<small>' + e(windowLabel ? '在途过滤 → 同号过滤 · ' + windowLabel : '') +
+      templateText(view,'rules',view.rule) + '<small>' + e(windowLabel) +
       '</small></div><span class="sf-chain-arrow" aria-hidden="true">→</span>' +
       '<div class="sf-chain-card"><span class="sf-chain-label">培育策略</span>' +
       (enters ? templateText(view,'nurtureTemplates',nurture) : stop) +

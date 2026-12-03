@@ -84,9 +84,8 @@
   const cleaningRoutes = [
     {value:'sameNumber',label:'进入在途任务过滤'}, {value:'stop',label:'直接过滤并结束'}
   ];
-  const sameNumberWindows = [
-    ...[5,10,15,30,60,90,120].map(minutes => ({value:String(minutes),label:minutes + ' 分钟'})),
-    {value:'1440',label:'1 天'}, {value:'4320',label:'3 天'}
+  const sameNumberBases = [
+    {value:'first',label:'基于首条来件'}, {value:'previous',label:'基于上一条来件'}
   ];
   const sameNumberActions = [
     {value:'firstOnly',label:'首条生成培育任务，其余关联同一任务'},
@@ -129,7 +128,7 @@
   function defaultCleaning(categoryId = fixture.categoryId) {
     return {
       logic:'and',conditions:[],onMatch:'sameNumber',onMismatch:'stop',
-      sameNumber:{windowMinutes:30,matchAction:'firstOnly'},
+      sameNumber:{windowBasis:'first',windowMinutes:30,matchAction:'firstOnly'},
       nurtureTemplateId:categoryId === fixture.categoryId ? defaultNurtureId : ''
     };
   }
@@ -860,8 +859,11 @@
     const {logic,onMatch,onMismatch,sameNumber} = cleaning;
     requireValue([onMatch,onMismatch].every(route => cleaningRoutes.some(item => item.value === route)),
       '请选择条件命中与未命中时的处理去向。');
-    requireValue(sameNumberWindows.some(window => window.value === String(sameNumber?.windowMinutes)),
-      '请选择有效的同号码过滤时间窗口。');
+    const windowBasis = sameNumber?.windowBasis ?? 'first';
+    requireValue(sameNumberBases.some(basis => basis.value === windowBasis),'请选择有效的同号窗口起算依据。');
+    const rawMinutes = sameNumber?.windowMinutes;
+    const windowMinutes = typeof rawMinutes === 'string' && /^\d+$/.test(rawMinutes.trim()) ? Number(rawMinutes) : rawMinutes;
+    requireValue(Number.isSafeInteger(windowMinutes) && windowMinutes > 0,'同号过滤时间窗口须填写正整数分钟。');
     const matchAction = sameNumber?.matchAction;
     requireValue(sameNumberActions.some(action => action.value === matchAction),'请选择同号码命中时的处理方式。');
     const templateId = text(cleaning.nurtureTemplateId);
@@ -870,7 +872,7 @@
       ? activeReference(book,'nurtureTemplates',templateId,categoryId).id : '';
     return {
       logic, conditions:conditionsFor(cleaning.conditions,profile.fields,{intake:true}), onMatch, onMismatch,
-      sameNumber:{windowMinutes:Number(sameNumber.windowMinutes),matchAction}, nurtureTemplateId
+      sameNumber:{windowBasis,windowMinutes,matchAction}, nurtureTemplateId
     };
   }
 
@@ -1817,7 +1819,7 @@
     hasLegacyFallback,normalizeFallbackDraft,validateStrategyDraft,
     nurtureConditionFields,strategyConditionFields,strategyConditionProfile,previousCallTagField,unlimitedStrategyField,preRatingField,preRatingOperators,preRatingStatus,
     coldRules,coldRule,coldCallbackOption,coldCallbackSelected,outboundFields,directDeliveryFieldOptions,
-    cleaningRoutes,sameNumberWindows,sameNumberActions,manualAssignmentStrategies,manualAssignmentFilters,
+    cleaningRoutes,sameNumberBases,sameNumberActions,manualAssignmentStrategies,manualAssignmentFilters,
     defaultRequiredFields,intakeFields,intakeFieldProfile,ruleForEditing,ruleForFlowEditing,
     historySources,historyLookupFields,defaultExternalQuery,
     deliveryActions,deliveryTypes,deliveryConditionFields,deliveryRuleFieldsFor,aiDeliveryRuleFieldsFor,aiDeliveryOptions,aiDeliveryTagKey,aiDeliveryStatusKey,aiDurationKey,aiDurationOperators,durationSeconds,matchAiDeliveryDuration,deliveryModes,legacyDeliveryModes,defaultDeliveryCriteria,validateDeliveryRule,

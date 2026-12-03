@@ -1677,18 +1677,28 @@
     };
   }
 
-  function previousNumberAnchor(state, receipt, input) {
-    let latest;
+  function previousNumberWindow(state, receipt, input, windowBasis) {
+    let anchor;
+    const latestMembers = new Map();
     for (const item of state.skynetReceipts || []) {
       if (item.id === receipt.id || item.tenant !== receipt.tenant || item.brandId !== receipt.brandId ||
-          categoryOf(item) !== receipt.categoryId || item.assignmentRuleId !== receipt.assignmentRuleId ||
-          item.taskRelation !== '新建培育任务' ||
-          (item.sameNumber && item.sameNumber.isAnchor !== true)) continue;
+          categoryOf(item) !== receipt.categoryId || item.assignmentRuleId !== receipt.assignmentRuleId) continue;
+      const window = item.sameNumber;
+      const isAnchor = item.taskRelation === '新建培育任务' && (!window || window.isAnchor === true);
+      const isMember = windowBasis === 'previous' && window?.withinWindow && !window.deliveryClosed &&
+        window.anchorReceiptId && ['新建培育任务','窗口内关联原任务','仅记录'].includes(item.taskRelation);
+      if (!isAnchor && !isMember) continue;
       const prior = cleaningInputs(item);
       if (prior.phone !== input.phone || !Number.isFinite(prior.time) || prior.time > input.time) continue;
-      if (!latest || latest.time < prior.time) latest = {id:item.id,leadAt:prior.leadAt,time:prior.time};
+      const candidate = {id:item.id,leadAt:prior.leadAt,time:prior.time};
+      if (isAnchor && (!anchor || anchor.time < prior.time)) anchor = candidate;
+      if (isMember && (latestMembers.get(window.anchorReceiptId)?.time ?? -Infinity) < prior.time) {
+        latestMembers.set(window.anchorReceiptId,candidate);
+      }
     }
-    return latest;
+    // Only the comparison time moves. Members still refer to the receipt that opened the window.
+    const member = anchor && latestMembers.get(anchor.id);
+    return {anchor,reference:member && member.time >= anchor.time ? member : anchor};
   }
 
   function finishCleaningStep(receipt, step, status, reason) {
@@ -1767,15 +1777,18 @@
   function cleanSameNumber(state,context,receipt,book,rule,facts) {
     const {sameNumber,nurtureTemplateId} = rule.cleaning;
     const input = cleaningInputs(receipt);
-    const previous = input.phone && Number.isFinite(input.time) ? previousNumberAnchor(state,receipt,input) : null;
-    const within = Boolean(previous && input.time - previous.time < sameNumber.windowMinutes * 60_000);
-    const windowLabel = settings.sameNumberWindows.find(item => Number(item.value) === sameNumber.windowMinutes)?.label;
+    const windowBasis = sameNumber.windowBasis ?? 'first';
+    const {anchor,reference} = input.phone && Number.isFinite(input.time) ? previousNumberWindow(state,receipt,input,windowBasis) : {};
+    const elapsedMinutes = reference ? (input.time - reference.time) / 60_000 : null;
+    const within = elapsedMinutes !== null && elapsedMinutes < sameNumber.windowMinutes;
     const evidence = {
       '归一化号码':input.phone || '缺少有效手机号', '留资时间':input.leadAt || '缺少留资时间',
       '分配规则 ID':rule.id,
-      '时间窗口':windowLabel || sameNumber.windowMinutes + ' 分钟',
-      '窗口起点来件':previous?.id || '暂无',
-      '窗口起点留资时间':previous?.leadAt || '暂无'
+      '时间窗口':sameNumber.windowMinutes + ' 分钟',
+      '窗口起算依据':windowBasis === 'previous' ? '上一条来件' : '首条来件',
+      '窗口首条来件':anchor?.id || '暂无',
+      '窗口起点来件':reference?.id || '暂无',
+      '窗口起点留资时间':reference?.leadAt || '暂无'
     };
     const step = {nodeId:'sameNumber',node:'同号过滤',condition:'在同一分配规则内按手机号与留资时间判断窗口',
       branch:'missing',result:'缺少判断依据',evidence,actual:'未执行同号过滤',action:'转待处理'};
@@ -1788,17 +1801,17 @@
       finishCleaningStep(receipt,step,'待处理','同号过滤缺少' + missing + '。');
       return;
     }
-    const branch = within ? 'within' : previous ? 'expired' : 'new';
-    Object.assign(step,{branch,result:within ? '窗口内同号' : previous ? '上个窗口已结束' : '首次出现',
-      actual:previous ? '距窗口起点 ' + (input.time - previous.time) / 60_000 + ' 分钟' : '暂无同号窗口'});
+    const branch = within ? 'within' : reference ? 'expired' : 'new';
+    Object.assign(step,{branch,result:within ? '窗口内同号' : reference ? '上个窗口已结束' : '首次出现',
+      actual:reference ? '距窗口起点 ' + elapsedMinutes + ' 分钟' : '暂无同号窗口'});
     const decision = {
-      assignmentRuleId:rule.id,normalizedPhone:input.phone,leadAt:input.leadAt,windowMinutes:sameNumber.windowMinutes,withinWindow:within,
-      isAnchor:false,anchorReceiptId:previous?.id,anchorLeadAt:previous?.leadAt
+      assignmentRuleId:rule.id,normalizedPhone:input.phone,leadAt:input.leadAt,windowBasis,windowMinutes:sameNumber.windowMinutes,withinWindow:within,
+      isAnchor:false,anchorReceiptId:anchor?.id,anchorLeadAt:anchor?.leadAt,referenceReceiptId:reference?.id
     };
     receipt.sameNumber = decision;
     if (within && sameNumber.matchAction === 'firstOnly') {
       const anchorTask = (state.records || []).find(task => isTask(task) && inScope(context,task) &&
-        categoryOf(task) === receipt.categoryId && task.skynet.intakeId === previous.id &&
+        categoryOf(task) === receipt.categoryId && task.skynet.intakeId === anchor.id &&
         task.skynet.assignmentRuleId === receipt.assignmentRuleId);
       if (anchorTask && (anchorTask.taskStatus === '已下发' || anchorTask.skynet.endReason === '已下发' ||
           deliveryState(anchorTask)?.status === '已下发')) {
@@ -1813,7 +1826,7 @@
       } else {
         receipt.taskRelation = '仅记录';
         Object.assign(step,{action:'仅记录'});
-        finishCleaningStep(receipt,step,'仅记录','同一手机号在固定窗口内已有首笔来件，仅记录本次来件。');
+        finishCleaningStep(receipt,step,'仅记录','同一手机号在时间窗口内已有首笔来件，仅记录本次来件。');
       }
       return;
     }
@@ -4075,8 +4088,10 @@
     const input = cleaningInputs(receipt);
     if (!input.phone || !Number.isFinite(input.time)) return [];
     const window = cleaning.sameNumber.windowMinutes;
-    const minutes = sameNumberCase === 'expired' ? window : Math.floor(window / 2);
-    const leadAt = new Date(input.time + (480 - minutes) * 60_000).toISOString().slice(0,16);
+    const minutes = sameNumberCase === 'expired' ? window : Math.min(Math.floor(window / 2),1440);
+    const date = new Date(input.time + (480 - minutes) * 60_000);
+    if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() < 0) return null;
+    const leadAt = date.toISOString().slice(0,16);
     return [{
       id:'试跑窗口起点',tenant:receipt.tenant,brandId:receipt.brandId,categoryId:receipt.categoryId,
       assignmentRuleId:receipt.assignmentRuleId,mapped:{phone:input.phone,leadAt},taskRelation:'新建培育任务',
@@ -4108,7 +4123,9 @@
     const source = sources.find(item => item.value === existing?.sourceApplicationId);
     const receipt = makeReceipt(scratch,current,sample.input,'试跑',[],businessType,source);
     Object.assign(receipt,assignmentRuleBinding(rule));
-    scratch.skynetReceipts = [receipt,...previewNumberAnchor(receipt,rule.cleaning,sameNumberCase)];
+    const windowReceipts = previewNumberAnchor(receipt,rule.cleaning,sameNumberCase);
+    if (!windowReceipts) return {error:'当前时间窗口超出试跑样例可模拟的留资时间范围。'};
+    scratch.skynetReceipts = [receipt,...windowReceipts];
     const inTransit = inTransitCase === 'none' && existing ? 'sameSource' : inTransitCase;
     const destination = rule.cleaning?.nurtureTemplateId || rule.nodes?.find(node => node.id === 'template')?.branches?.matched?.nurtureTemplateId;
     const original = existing ? frozenBinding(existing,book,state,current) : inTransit === 'none' ? null : {
