@@ -95,7 +95,7 @@
           <small class="field-hint">原型只验证配置，请使用测试值，不要输入真实密钥。</small></label>
         <label class="field"><span>业务空间 ID</span>
           <input name="workspaceId" value="${e(record?.workspaceId || '')}" maxlength="120" autocomplete="off" placeholder="选填"></label>
-        ${scopeUI.fields(current,editedTenant,record)}
+        ${scopeUI.fields(current,editedTenant,record,{singleBrand:true})}
         <label class="field full"><span>备注</span>
           <textarea name="remarks" maxlength="300" rows="3">${e(record?.remarks || '')}</textarea></label>
         ${record && !custom?'<div class="full"><button type="button" class="btn-link" data-agent-unlink>解除关联</button></div>':''}

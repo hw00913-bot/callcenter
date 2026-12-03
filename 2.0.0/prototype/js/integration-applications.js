@@ -114,8 +114,15 @@
   const validIds = values => Array.isArray(values) && values.length>0 &&
     values.every(value=>typeof value==='string' && value===value.trim()) && new Set(values).size===values.length;
   const hasScope = row => Array.isArray(row?.brandIds) && Array.isArray(row?.tenantIds);
-  const applies = (row,tenant) => hasScope(row) ?
+  const appliesToScope = (row,tenant) => hasScope(row) ?
     row.tenantIds.includes(tenant.id) && row.brandIds.includes(tenant.brandId || '') : row.tenantId===tenant.id;
+  function sameAgentBrand(row,tenant) {
+    if (row.tenantId===tenant.id) return true;
+    const owner = (window.DOrganization?.tenants() || []).find(item=>item.id===row.tenantId);
+    return Boolean(owner?.brandId && owner.brandId===tenant.brandId);
+  }
+  const appliesAgent = (row,tenant) => sameAgentBrand(row,tenant) && appliesToScope(row,tenant);
+  const applies = (row,tenant) => isAgent(row.type) ? appliesAgent(row,tenant) : appliesToScope(row,tenant);
 
   function legacyWecom(rows) {
     try {
@@ -487,8 +494,10 @@
     const {secretVerifier,platformOnly,enabled,...fields} = row;
     const activation = isDependency(row) ? {} : {enabled};
     const editable = canEdit(context,tenant,row);
-    const brandIds = hasScope(row) ? row.brandIds : [tenant.brandId];
-    const tenantIds = hasScope(row) ? row.tenantIds : [tenant.id];
+    const agent = isAgent(row.type);
+    const brandIds = agent ? [tenant.brandId] : hasScope(row) ? row.brandIds : [tenant.brandId];
+    const tenantIds = agent ? options.tenants.filter(target=>appliesAgent(row,target)).map(target=>target.id) :
+      hasScope(row) ? row.tenantIds : [tenant.id];
     const selected=isAgent(row.type) && hasInterfaceReference(row) ? resolveInterface(rows,row.interfaceKey,tenant) : null;
     const reference=isAgent(row.type) ? {interfaceAvailable:row.directBailian===true ? Boolean(secretVerifier) : Boolean(selected),
       ...(row.directBailian===true ? {directBailian:true,appId:row.id,workspaceId:row.workspaceId} : {}),
@@ -535,6 +544,18 @@
     }
     if (targets.some(row=>!brandIds.includes(row.brandId))) return failure('适用租户须属于所选品牌。');
     return {ok:true,value:{brandIds:[...brandIds],tenantIds:[...tenantIds]}};
+  }
+
+  function agentScopeInput(input,previous,tenant,options) {
+    const scope = scopeInput(input,previous,tenant,options);
+    if (!scope.ok) return scope;
+    const {brandIds,tenantIds} = scope.value;
+    const allowed = new Set(options.tenants.filter(row=>row.id===tenant.id ||
+      Boolean(tenant.brandId && row.brandId===tenant.brandId)).map(row=>row.id));
+    if (brandIds.length!==1 || brandIds[0]!==tenant.brandId || tenantIds.some(id=>!allowed.has(id))) {
+      return failure('适用租户只能选择配置租户所属品牌下的有权租户。');
+    }
+    return scope;
   }
 
   function scopeConflict(rows,next,options) {
@@ -597,7 +618,7 @@
       if (Object.hasOwn(input,'expected') && input.expected!==(previous?.updatedAt || '')) {
         return failure('应用配置已变化，请重新打开后保存。');
       }
-      const scope = scopeInput(input,previous,tenant,options);
+      const scope = (isAgent(type.key) ? agentScopeInput : scopeInput)(input,previous,tenant,options);
       if (!scope.ok) return scope;
       const remaining = rows.filter(row=>row!==previous);
       const next = {...previous,...scope.value,tenantId,type:type.key,id,name,updatedAt:new Date().toISOString()};
@@ -789,7 +810,7 @@
         const name = text(input.name) || old?.name || typeFor(type).label;
         const enabled = Object.hasOwn(input,'enabled') ? input.enabled : true;
         const remarks = Object.hasOwn(input,'remarks') ? text(input.remarks) : old?.remarks;
-        const scope = scopeInput(input,old,tenant,options);
+        const scope = agentScopeInput(input,old,tenant,options);
         if (!scope.ok) return scope;
         const sourceBrands=hasScope(selected)?selected.brandIds:[tenant.brandId];
         const sourceTenants=hasScope(selected)?selected.tenantIds:[selected.tenantId];
@@ -840,7 +861,7 @@
       const previous=rows.find(row=>row.tenantId===tenantId && row.type===type);
       if ((previous && !canEdit(context,tenant,previous)) || visible.some(row=>row.type===type && row.editable===false))
         return failure('当前账号没有此智能体的编辑权限。');
-      const scope=scopeInput(input,previous,tenant,options);
+      const scope=agentScopeInput(input,previous,tenant,options);
       if (!scope.ok) return scope;
       const config=await directAgentInput(input,previous);
       if (!config.ok) return config;
@@ -850,8 +871,12 @@
       const conflict=scopeConflict(remaining,next,options);
       if (conflict) return failure(conflictMessage(conflict));
       if (duplicateAgentId(remaining,[next],options)) return failure(duplicateAgentMessage);
-      if (!canWriteDependencies(context,tenantId) || localStorage.getItem(storageKey)!==bytes)
-        return failure('智能体配置或账号已变化，请重新打开后保存。');
+      const latestOptions=applicableOptions(context);
+      const latestTenant=latestOptions.tenants.find(row=>row.id===tenantId);
+      if (!latestTenant || latestTenant.brandId!==tenant.brandId ||
+          !agentScopeInput(scope.value,previous,latestTenant,latestOptions).ok ||
+          !canWriteDependencies(context,tenantId) || localStorage.getItem(storageKey)!==bytes)
+        return failure('智能体配置、品牌或账号已变化，请重新打开后保存。');
       persist([...remaining,next]);
       return {ok:true};
     } catch (_) {return failure('智能体配置尚未保存，请确认浏览器允许本地存储后重试。');}
@@ -877,8 +902,8 @@
 
   function customAgentView(context,tenant,options,state,dependencies) {
     const global=managementScope(context)?.global;
-    const rows=state.rows.filter(row=>applies(row,tenant) || global && row.tenantId===tenant.id).map(row=>{
-      const scope=options.tenants.filter(target=>applies(row,target));
+    const rows=state.rows.filter(row=>appliesAgent(row,tenant) || global && row.tenantId===tenant.id).map(row=>{
+      const scope=options.tenants.filter(target=>appliesAgent(row,target));
       const source=resolveInterface(dependencies,row.interfaceKey,tenant);
       return {id:row.id,name:row.name,remarks:row.remarks,
         ...(row.directBailian===true ? {directBailian:true,appId:row.appId,workspaceId:row.workspaceId,
@@ -918,7 +943,7 @@
         return failure('阿里百炼接口目录已变化，请重新读取后选择。');
       const source=resolveInterface(sourceRows,interfaceKey,tenant);
       if (!source) return failure('所选阿里百炼接口不存在、配置无效或不适用于当前租户。');
-      const scope=scopeInput(input,previous,tenant,options);
+      const scope=agentScopeInput(input,previous,tenant,options);
       if (!scope.ok) return scope;
       const targets=options.tenants.filter(target=>scope.value.tenantIds.includes(target.id));
       if (targets.some(target=>resolveInterface(sourceRows,interfaceKey,target)!==source) ||
@@ -946,7 +971,7 @@
       if (expected!=='custom-agent-v1:'+fingerprint(state.bytes)) return failure('自定义智能体配置已变化，请重新打开后保存。');
       const previous=recordId===undefined ? null : state.rows.find(row=>row.id===recordId);
       if (recordId!==undefined && (!previous || !canEdit(context,tenant,previous))) return failure('当前账号没有此自定义智能体的编辑权限。');
-      const scope=scopeInput(input,previous,tenant,options);
+      const scope=agentScopeInput(input,previous,tenant,options);
       if (!scope.ok) return scope;
       const targets=options.tenants.filter(row=>scope.value.tenantIds.includes(row.id));
       if (scope.value.brandIds.some(brandId=>!targets.some(row=>row.brandId===brandId))) return failure('请核对适用品牌与租户。');
@@ -955,8 +980,12 @@
       const id=previous?.id || 'custom-agent-'+window.crypto.randomUUID();
       const row={...scope.value,id,tenantId,name:text(input.name),remarks:text(input.remarks),directBailian:true,
         appId:config.appId,workspaceId:config.workspaceId,secretVerifier:config.secretVerifier};
-      if (!canWriteDependencies(context,tenantId) || localStorage.getItem(customAgentStorageKey)!==state.bytes)
-        return failure('自定义智能体配置或账号已变化，请重新打开后保存。');
+      const latestOptions=applicableOptions(context);
+      const latestTenant=latestOptions.tenants.find(row=>row.id===tenantId);
+      if (!latestTenant || latestTenant.brandId!==tenant.brandId ||
+          !agentScopeInput(scope.value,previous,latestTenant,latestOptions).ok ||
+          !canWriteDependencies(context,tenantId) || localStorage.getItem(customAgentStorageKey)!==state.bytes)
+        return failure('智能体配置、品牌或账号已变化，请重新打开后保存。');
       localStorage.setItem(customAgentStorageKey,JSON.stringify({version:1,rows:previous ?
         state.rows.map(item=>item===previous?row:item) : [...state.rows,row]}));
       return {ok:true,id};

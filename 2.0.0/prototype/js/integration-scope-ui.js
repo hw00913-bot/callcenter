@@ -32,8 +32,13 @@
     </div>`;
   }
 
-  function fields(context,tenantId,record) {
-    const options = catalog.applicableOptions(context);
+  function fields(context,tenantId,record,{singleBrand=false}={}) {
+    const available = catalog.applicableOptions(context);
+    const owner = available.tenants.find(row=>row.id===tenantId);
+    const options = singleBrand ? {
+      brands:owner ? available.brands.filter(brand=>brand.id===owner.brandId) : [],
+      tenants:owner ? available.tenants.filter(row=>row.id===owner.id || (owner.brandId && row.brandId===owner.brandId)) : []
+    } : available;
     const {tenantIds} = selection(tenantId,record,options);
     const picked = new Set(tenantIds);
     const scopeId = 'integration-scope-'+(++nextScopeId);
@@ -59,8 +64,9 @@
         </div>
       </div>`;
     }
-    return `<fieldset class="full integration-scope-fields" data-integration-scope>
-      <legend id="${scopeId}-label">适用范围 <span aria-hidden="true">*</span></legend>${content}
+    return `<fieldset class="full integration-scope-fields" data-integration-scope${singleBrand?' data-single-brand':''}>
+      <legend id="${scopeId}-label">${singleBrand?'适用租户':'适用范围'} <span aria-hidden="true">*</span></legend>${content}
+      ${singleBrand?'<p class="field-hint">仅可选择配置租户所属品牌下的有权租户。</p>':''}
     </fieldset>`;
   }
 
@@ -170,7 +176,9 @@
       }
       const {brandIds,tenantIds} = read(form);
       for (const {check} of groups) check.setCustomValidity(tenantIds.length || check.disabled ? '' : '请选择至少一个适用租户。');
-      summary.textContent = tenantIds.length ? `已选 ${brandIds.length} 个品牌、${tenantIds.length} 个租户` : '请选择适用租户';
+      summary.textContent = tenantIds.length ?
+        (controls.hasAttribute('data-single-brand') ? `已选 ${tenantIds.length} 个租户` :
+          `已选 ${brandIds.length} 个品牌、${tenantIds.length} 个租户`) : '请选择适用租户';
       value.innerHTML = selectedTenants(controls).map(input=>`<span class="integration-scope-tag" data-scope-tag>
         <span>${e(input.dataset.scopeTenantName)}</span>
         <button type="button" data-scope-remove="${e(input.value)}" aria-label="移除${e(input.dataset.scopeTenantName)}">×</button>
