@@ -140,6 +140,12 @@ DSeed.boundedWorkflowTelephoneFixture={source:'SYNTHETIC_ACCEPTANCE_RECEIPT_2026
  DSeed.financialGrants['SYN-FIN-ADMIN-1028']={scopeId:'synthetic-finance-1028',tenantIds:ids,sourceRole:'super_admin',operatorUsername:'synthetic-fin-admin-1028',actions:['service.view','service.trial','service.annual','service.history']};
 })();
 
+// Retire these isolated acceptance fixtures from the active organization directory.
+DSeed.retiredMockOrganization={
+  tenantIds:['SYN-LEGACY-TEN-A','SYN-LEGACY-TEN-B','SYN-AI-TENANT','SYN-FIN-TRIAL-1028','SYN-FIN-ANNUAL-1028'],
+  accountIds:['SYN-LEGACY-ADMIN','SYN-AI-ADMIN','SYN-FIN-ADMIN-1028']
+};
+
 // User-requested recovery: super report access and explicit tenant/brand navigation.
 DSeed.superReportPages=['PAGE-2105','PAGE-2106','PAGE-2209'];
 DSeed.managedTenantAccounts={'ACC-SUPER-001':true};

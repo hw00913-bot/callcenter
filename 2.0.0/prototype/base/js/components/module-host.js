@@ -6,6 +6,7 @@
   map['PAGE-2112']={kind:'ai',route:'finance-service'};
   Object.assign(map,window.DCatalogEntries||{},window.DBusinessEntries||{});
   const waiters=[],aiWaiters=[];
+  const deliveryAIKind={module:'ai',pages:['PAGE-21013','PAGE-21012','PAGE-2204']};
   const aliases={'cloud':{'accounts':'PAGE-2003','tenants':'PAGE-2004','brand-archives':'PAGE-2005','brand-leads':'PAGE-2204','business-records':'PAGE-2226','business-record-detail':'PAGE-2227','brand-business-categories':'PAGE-2006','flow-templates':'PAGE-2228','business-fields':'PAGE-2223','manual-outbound':'PAGE-2202','agent-skills':'PAGE-2211'},'ai':{'home':'PAGE-2102','scene-block':'PAGE-2007','sys-account':'PAGE-2003','sys-tenant':'PAGE-2004'}};
   function routeMap(kind){const result={...aliases[kind]};Object.keys(map).forEach(id=>{if(map[id].kind===kind)result[map[id].route]=id;});if(kind==='ai'){result['finance-export']='PAGE-2106';for(const [group,ids] of Object.entries({'nav-scene':['PAGE-2103'],'nav-report':['PAGE-2105','PAGE-2106'],'nav-result':['PAGE-2108','PAGE-2109'],'nav-system':['PAGE-2004','PAGE-2003','PAGE-2110','PAGE-2111','PAGE-2007']}))result[group]=ids.find(id=>DSession.allowed(id))||ids[0];}if(kind==='cloud')['overview','lead','customer','outbound','agent','skill'].forEach(type=>{result['cloud-'+type+'-report']='PAGE-2209';});return result;}
   function makeContext(kind,route){
@@ -14,12 +15,42 @@
     const synthetic=DSeed.syntheticLegacy?.accounts.find(a=>a.id===context.account.id),group=synthetic?.fixtureStorageGroup||'legacy';
     return {context,route,nativeSession,routeMap:routeMap(kind),management:window.DOrganization?.snapshot(),storagePrefix:DSession.nativeStoragePrefix(context),syntheticLegacyCatalogs:synthetic&&group==='legacy'?DSeed.syntheticLegacy.catalogs:null};
   }
-  // Apply only the native page's known display-label fragments, without changing its data or route contracts.
+  // Add the scoped adapters consumed by the host to the existing native modules.
   function nativeDocument(kind){
     let html=DNativeModules[kind].html;
     if(kind==='ai')return html.replace(
       "if(root.parent?.DApp?.currentPage?.()!==(opening?'PAGE-2109':'PAGE-2203')||!session.allowed?.('PAGE-2203')||",
-      "if(!(opening?root.parent?.DApp?.currentPage?.()==='PAGE-2109'&&session.allowed?.('PAGE-2203'):root.parent?.DModuleHost?.aiHistoryPageAllowed?.())||");
+      "if(!(opening?root.parent?.DApp?.currentPage?.()==='PAGE-2109'&&session.allowed?.('PAGE-2203'):root.parent?.DModuleHost?.aiHistoryPageAllowed?.())||")
+      .replace('window.DAIConfigStore={saveSceneRows,',`let lastReadTagRevision=0;
+  window.DAIConfigStore={readSavedTags(){
+    const session=parent.DSession;
+    const current=session.context();
+    const unavailable=reason=>({ok:false,reason});
+    if(!contextValid()||current?.scope.kind!=='tenant'||!parent.DRolePermissions.moduleEnabled('ai',current)||
+        !${JSON.stringify(deliveryAIKind.pages)}.some(page=>session.allowed(page,current))){
+      return unavailable('当前租户没有下发标签读取权限。');
+    }
+    try {
+      const latest=localStorage.getItem(key);
+      if(latest===null){
+        if(raw!==null||lastReadTagRevision>0||!committed)return unavailable('已保存的 AI 标签配置暂时无法读取。');
+        validate(committed);
+        return {ok:true,tags:clone(committed.tags)};
+      }
+      const doc=JSON.parse(latest);
+      const only=(value,keys)=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(name=>keys.includes(name));
+      if(!only(doc,['schema','revision','data'])||doc.schema!==1||!Number.isSafeInteger(doc.revision)||doc.revision<1||
+          doc.revision<Math.max(revision,lastReadTagRevision)||(raw!==null&&doc.revision===revision&&latest!==raw)||
+          !only(doc.data,['sceneRows','tags','imports','intentLevels'])||!only(doc.data.tags,names)||
+          !names.every(name=>Object.hasOwn(doc.data.tags,name))||
+          (doc.data.imports!=null&&!only(doc.data.imports,['assigned','history']))){
+        return unavailable('已保存的 AI 标签配置版本或格式待核。');
+      }
+      validate(doc.data);
+      lastReadTagRevision=doc.revision;
+      return {ok:true,tags:clone(doc.data.tags)};
+    }catch(_){return unavailable('已保存的 AI 标签配置暂时无法读取。');}
+  },saveSceneRows,`);
     html=html.replace("  function listApplications() {", `  function tenantIntakeApplications(tenantId) {
     const context=window.DNativeContext?.context, current=window.parent?.DSession?.context?.();
     if (!tenantId || current?.scope?.id!==tenantId || context?.scope?.id!==tenantId ||
@@ -622,12 +653,23 @@
         !context.account?.id||!context.scope.id||!context.scope.tenant.brandId||!context.scope.tenant.enterpriseId)return '';
     return JSON.stringify([context.account.id,context.scope.id,context.scope.tenant.brandId,String(context.scope.tenant.enterpriseId)]);
   }
-  function outboundTaskContext(context,kind){
+  function outboundModuleContext(context,kind){
     const current=DSession.context(),key=outboundScopeKey(current);
-    if(!kind||!key||key!==outboundScopeKey(context)||!DSession.roleKey(current)||DSession.isPlatformContext(current)||
+    if(!kind||!key||key!==outboundScopeKey(context)||!DSession.roleKey(current)||
         !current.scope.tenant.modules?.[kind.module]||!current.scope.grant.modules?.includes(kind.module)||
         !kind.pages.some(id=>DSession.allowed(id,current)))return null;
     return {current,key};
+  }
+  function outboundTaskContext(context,kind){
+    const scope=outboundModuleContext(context,kind);
+    return scope&&!DSession.isPlatformContext(scope.current)?scope:null;
+  }
+  function deliveryTagContext(context){
+    const scope=outboundModuleContext(context,deliveryAIKind);
+    if(!scope||!DSession.isPlatformContext(scope.current))return scope;
+    // Platform administrators configure delivery within an explicitly selected, authorized tenant.
+    const current=scope.current;
+    return DSession.isGlobalAdministrator(current)&&DSession.platformAuthority(current)?.tenantIds?.includes(current.scope.id)?scope:null;
   }
   function outboundTaskRow(row,id,current){
     return {id,name:String(row.name||row.taskName||id),tenantId:current.scope.id,brandId:current.scope.tenant.brandId};
@@ -770,57 +812,101 @@
     return complete?{status:'ready',...projection}:{status:'partial',...projection,
       reason:'该外呼任务的部分条件配置暂不可读取。'};
   }
-  function warmOutboundTasks(context,kind){
-    const scope=outboundTaskContext(context,kind);
-    if(!scope||readyKinds.has(kind.module))return Promise.resolve();
-    const key=scope.key+'|'+kind.module;
+  function warmOutboundModule(scope,module){
+    if(!scope||readyKinds.has(module))return Promise.resolve();
+    const key=scope.key+'|'+module;
     if(outboundLoads.has(key))return outboundLoads.get(key);
     const waiting=new Promise(resolve=>{
-      if(!frames[kind.module])create(kind.module,'');
-      const frame=frames[kind.module],bucket=kind.module==='ai'?aiWaiters:waiters;
+      if(!frames[module])create(module,'');
+      const frame=frames[module],bucket=module==='ai'?aiWaiters:waiters;
       const finish=()=>{clearTimeout(timer);resolve();};
       const timer=setTimeout(()=>{const index=bucket.indexOf(finish);if(index>=0)bucket.splice(index,1);resolve();},8000);
-      if(readyKinds.has(kind.module)&&frames[kind.module]===frame)finish();
+      if(readyKinds.has(module)&&frames[module]===frame)finish();
       else bucket.push(finish);
     }).finally(()=>{if(outboundLoads.get(key)===waiting)outboundLoads.delete(key);});
     outboundLoads.set(key,waiting);
     return waiting;
   }
+  function warmOutboundTasks(context,kind){
+    return warmOutboundModule(outboundTaskContext(context,kind),kind.module);
+  }
   function aiDeliveryOptions(context,categoryId) {
-    const aiKind=outboundTaskKinds.get('AI 外呼'), scope=outboundTaskContext(context,aiKind);
+    const scope=deliveryTagContext(context);
     const w=frames.ai?.contentWindow, cloud=frames.cloud?.contentWindow;
-    if(!scope || !['PAGE-21013','PAGE-21012','PAGE-2204'].some(page=>DSession.allowed(page,scope.current)))return {status:'unavailable',tags:[],statuses:[]};
+    if(!scope)return {status:'unavailable',tags:[],centralTags:[],statuses:[],reason:'当前租户没有下发标签读取权限。'};
     const statusDomain=outboundScopeKey(cloud?.DNativeContext?.context)===scope.key &&
       cloud.DFlowStatusDomains?.find(item=>item.id==='DCC_LOCAL_LABEL');
     const statuses=uniqueConditionOptions((statusDomain?.statuses||[]).map(item=>({
       label:item.label,aliases:item.label==='无人接听'?[item.value,'未接听']:[item.value]
     })));
-    const empty={status:'unavailable',tags:[],statuses};
-    if(!readyKinds.has('ai')||outboundScopeKey(w?.DNativeContext?.context)!==scope.key)return empty;
-    const current=w.DAIConfigStore?.reviewCurrent();
-    if(!current?.ok)return empty;
-    const data=w.DAIConfigStore.snapshot().tags || {};
+    const empty={tags:[],centralTags:[],statuses};
+    if(!categoryId)return {...empty,status:'empty',reason:'请选择下发模板的二级分类。'};
+    if(!readyKinds.has('ai')||!readyKinds.has('cloud')){
+      const loading=outboundLoads.has(scope.key+'|ai-delivery')||outboundLoads.has(scope.key+'|ai')||
+        outboundLoads.has(scope.key+'|cloud')||!frames.ai||!frames.cloud;
+      return {...empty,status:loading?'loading':'unavailable',reason:loading?'正在读取当前租户的中台标签。':'中台标签或业务分类暂时无法读取。'};
+    }
+    if(outboundScopeKey(w?.DNativeContext?.context)!==scope.key||outboundScopeKey(cloud?.DNativeContext?.context)!==scope.key){
+      return {...empty,status:'unavailable',reason:'账号或租户范围已变化，请重新打开配置。'};
+    }
+    const catalog=cloud.DAdapter?.readCatalog?.();
+    if(!catalog?.ok||catalog.brandId!==scope.current.scope.tenant.brandId||!Array.isArray(catalog.rows)){
+      return {...empty,status:'unavailable',reason:catalog?.message||'当前品牌的业务分类暂时无法读取。'};
+    }
+    const category=catalog.rows.filter(row=>DUnifiedCategories.canonical(row.id)===DUnifiedCategories.canonical(categoryId));
+    if(category.length!==1||category[0].enabled===false){
+      return {...empty,status:'empty',reason:'当前二级分类已停用、失效或无法唯一匹配，请核对模板分类。'};
+    }
+    const current=w.DAIConfigStore?.readSavedTags?.();
+    if(!current?.ok)return {...empty,status:'unavailable',reason:current?.reason||'AI 标签配置暂时无法读取。'};
+    const data=current.tags;
     const organization=scope.current.scope.tenant.organization;
     const tenantType=organization==='门店'?'store':organization==='总部'?'headquarters':'';
-    const sceneId=DUnifiedCategories.tagId(categoryId);
-    if(!tenantType||!data.MockTagScenes?.some(row=>row.id===sceneId&&row.status==='enabled'))return {...empty,status:'empty'};
+    if(!tenantType)return {...empty,status:'unavailable',reason:'当前租户类型暂时无法核对。'};
+    const sceneId=DUnifiedCategories.tagId(category[0].id);
+    const localTags=data.MockLocalTagSets?.[tenantType+'_'+sceneId];
+    const centralTags=(Array.isArray(localTags)?localTags:[])
+      .filter(tag=>tag?.id&&tag.name&&tag.status!=='disabled')
+      .sort((a,b)=>Number(a.sort||0)-Number(b.sort||0))
+      .map(tag=>({value:tag.id,label:tag.name,...(tag.localCode?{code:tag.localCode}:{})}));
+    const centralTagIds=new Set(centralTags.map(tag=>tag.value));
     const tags=(data.MockTagSuppliers||[]).filter(supplier=>supplier.status==='enabled').flatMap(supplier=>{
       const key=supplier.id+'_'+tenantType+'_'+sceneId;
       const chosen=data.MockTagConfigs?.[key]?.enabledTagIds;
       const pool=data.MockSupplierTagPool?.[supplier.id];
+      const mappings=data.MockSupplierLocalTagMappings?.[key]||{};
       if(!Array.isArray(chosen)||!Array.isArray(pool))return [];
-      return pool.filter(tag=>chosen.includes(tag.id)&&tag.status!=='disabled'&&tag.name).map(tag=>({
-        value:supplier.id+':'+tag.id,label:supplier.name+' · '+tag.name,
-        supplierId:supplier.id,tagName:tag.name,tagId:tag.id,
-        aliases:[tag.id,tag.platformTagId,tag.name].filter(value=>value!==null&&value!==undefined&&String(value)).map(String)
-      }));
+      return pool.filter(tag=>chosen.includes(tag.id)&&tag.status!=='disabled'&&tag.name).map(tag=>{
+        const centralTagId=Object.hasOwn(mappings,tag.id)?mappings[tag.id]:'';
+        return {
+          value:supplier.id+':'+tag.id,label:supplier.name+' · '+tag.name,
+          supplierId:supplier.id,tagName:tag.name,tagId:tag.id,
+          aliases:[tag.id,tag.platformTagId,tag.name].filter(value=>value!==null&&value!==undefined&&String(value)).map(String),
+          ...(centralTagIds.has(centralTagId)?{centralTagId}:{})
+        };
+      });
     });
-    return {status:'ready',tags,statuses,tenantType,sceneId};
+    return {status:centralTags.length?'ready':'empty',tags,centralTags,statuses,tenantType,sceneId,
+      ...(centralTags.length?{}:{reason:'当前租户类型「'+organization+'」的「'+category[0].label+'」暂无中台标签，请在「AI 标签配置」核对。'})};
+  }
+  function readAiDeliveryOptions(context,categoryId){
+    try{return aiDeliveryOptions(context,categoryId);}
+    catch(_){return {status:'unavailable',tags:[],centralTags:[],statuses:[],reason:'当前租户的中台标签暂时无法读取。'};}
   }
   window.DSkynetOutboundTargets=Object.freeze({
-    aiDeliveryOptions(context,categoryId){
-      try{return aiDeliveryOptions(context,categoryId);}
-      catch(_){return {status:'unavailable',tags:[],statuses:[]};}
+    aiDeliveryOptions:readAiDeliveryOptions,
+    async loadAiDeliveryOptions(context=DSession.context(),categoryId){
+      const scope=deliveryTagContext(context);
+      if(scope){
+        const key=scope.key+'|ai-delivery';
+        if(!outboundLoads.has(key)){
+          const waiting=Promise.allSettled([warmOutboundModule(scope,deliveryAIKind.module),prepareIntegration()])
+            .finally(()=>{if(outboundLoads.get(key)===waiting)outboundLoads.delete(key);});
+          outboundLoads.set(key,waiting);
+        }
+        await outboundLoads.get(key);
+      }
+      return readAiDeliveryOptions(context,categoryId);
     },
     async load(context=DSession.context()){
       await Promise.allSettled([...outboundTaskKinds.values()].map(kind=>warmOutboundTasks(context,kind)));

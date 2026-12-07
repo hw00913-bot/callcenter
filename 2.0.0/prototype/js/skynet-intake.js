@@ -484,6 +484,17 @@
     return undefined;
   }
 
+  function previousRoundFormValue(facts,key) {
+    if (!key) return undefined;
+    const {details,options,result,note,nextAt} = facts.deliveryFollowup || {};
+    if (key === 'visitResult') return result;
+    if (options && Object.hasOwn(options,key)) return options[key];
+    if (details && Object.hasOwn(details,key)) return details[key];
+    if (key === 'visitDesc') return note;
+    if (key === 'nextVisitTime') return nextAt;
+    return undefined;
+  }
+
   function coldCallbackGap(facts,days) {
     const planned = clean(facts.deliveryFollowup?.nextAt);
     const finished = clean(facts.deliveryFollowup?.completedAt);
@@ -495,15 +506,45 @@
       ...(Number.isFinite(gapMs) ? {gapDays:gapMs/86400000,matched:gapMs>threshold} : {matched:null})};
   }
 
+  function resolveRoundCentralTags(condition,round) {
+    const supplierId = clean(round?.aiSupplierId);
+    if (!supplierId || !Array.isArray(round?.aiTags) || !Array.isArray(condition.centralTagAliases)) {
+      return {values:[],matched:null};
+    }
+    // A saved condition resolves raw aliases only in its supplier's namespace.
+    const aliases = new Map();
+    for (const entry of condition.centralTagAliases) {
+      if (entry?.supplierId !== supplierId || !clean(entry.alias) ||
+          !(entry.value === null || clean(entry.value))) continue;
+      const {alias,value} = entry;
+      aliases.set(alias,aliases.has(alias) && aliases.get(alias) !== value ? undefined : value);
+    }
+    if (!aliases.size) return {values:[],matched:null};
+
+    const mapped = new Set();
+    let uncertain = false;
+    for (const tag of round.aiTags) {
+      const mappedId = aliases.get(taskResultText(tag));
+      // null is an explicit snapshot of a supplier tag with no central mapping.
+      if (mappedId === undefined) uncertain = true;
+      else if (mappedId !== null) mapped.add(mappedId);
+    }
+    const values = [...mapped];
+    const selected = Array.isArray(condition.value) ? condition.value : [condition.value];
+    return {values,matched:values.some(id=>selected.includes(id)) ? true : uncertain ? null : false};
+  }
+
   function evaluateNurtureCondition(condition, facts, skipPrevious, followup) {
     const {field:key,operator,value} = condition;
     if (key === settings.unlimitedStrategyField.key) {
       return {field:key,fieldLabel:settings.unlimitedStrategyField.label,outcome:'unlimited'};
     }
     const previous = key.startsWith('previous.');
+    const previousForm = key.startsWith('previous.form:');
     const round = key.startsWith('round.');
     const aiTag=key===settings.aiDeliveryTagKey, aiStatus=key===settings.aiDeliveryStatusKey, aiDuration=key===settings.aiDurationKey;
-    const field = aiTag ? {label:'AI 标签名称',options:condition.aiTagOptions||[]} : aiStatus ? {label:'AI 通话状态'} :
+    const centralTag = key === settings.aiCentralTagKey ? resolveRoundCentralTags(condition,facts.round) : null;
+    const field = centralTag || aiTag ? {label:centralTag ? '中台标签' : 'AI 标签名称',options:condition.aiTagOptions||[]} : aiStatus ? {label:'AI 通话状态'} :
       aiDuration ? {label:'通话时长（秒）'} : matchField(key);
     const callTag = key === 'previous.tags' ? settings.previousCallTagField?.(facts.previous?.callMethod) : null;
     const priorRound = followup && round && key !== 'round.number';
@@ -514,12 +555,15 @@
     const unary = operator === 'hasValue' || operator === 'isEmpty';
     const preRating = key === settings.preRatingField?.key ? facts.queryPreRating?.() || {status:'unavailable'} : null;
     const actual = preRating ? preRating.value : inapplicable ? undefined :
+      centralTag ? centralTag.values :
+      previousForm ? previousRoundFormValue(facts,condition.followupKey) :
       condition.followupKey ? deliveryFollowupValue(facts,condition.followupKey) :
       previous ? facts.previous?.[key.slice(9)] : round ? facts.round?.[key.slice(6)] : facts[key];
     const values = Array.isArray(actual) ? actual : [actual];
     const present = values.some(item => item != null && (typeof item !== 'string' || item.trim() !== ''));
-    const comparisonFacts = preRating || condition.followupKey ? {[key]:actual} : facts;
+    const comparisonFacts = preRating || previousForm || condition.followupKey ? {[key]:actual} : facts;
     let matched = skipped || inapplicable || preRating && preRating.status !== 'available' ? null :
+      centralTag ? centralTag.matched :
       aiTag && Array.isArray(actual) && !actual.length ? false :
       !unary && !present ? null : aiDuration ? settings.matchAiDeliveryDuration(operator,actual,value) :
       settings.matches(condition,comparisonFacts);
@@ -532,14 +576,18 @@
     }
     const callbackDescription = coldCallbackWindow && (coldCallbackWindow.gapDays === undefined
       ? '（下次回访时间或本轮完成时间待核对）' : '（回访间隔 ' + Number(coldCallbackWindow.gapDays.toFixed(2)) + ' 天）');
+    const actualLabel = centralTag && !centralTag.values.length && centralTag.matched === false ?
+      '无中台标签' : fieldValue(field,aiDuration && actual===0 ? '0' : actual);
     return {
       field:key,fieldLabel,operator,operatorLabel:comparisonLabel(operator,value),
       expected:unary ? '' : fieldValue(field,value) + (condition.coldCallbackMinDays ?
         '（「下次回访」须间隔大于 ' + condition.coldCallbackMinDays + ' 天）' : ''),
-      actual:callbackDescription ? fieldValue(field,actual) + callbackDescription : fieldValue(field,aiDuration && actual===0 ? '0' : actual),
+      actual:callbackDescription ? fieldValue(field,actual) + callbackDescription : actualLabel,
       ...(coldCallbackWindow ? {coldCallbackWindow} : {}),
       ...(preRating ? {preRating} : {}),
-      source:aiTag || aiStatus || aiDuration ? '本轮 AI 话单' : condition.followupKey ? '本轮填写字段' : preRating ? '外部预评分接口' : callTag && facts.previous?.callMethod ? '上一轮' + facts.previous.callMethod + '话单' :
+      source:centralTag ? '本轮 AI 话单的中台标签映射' : aiTag || aiStatus || aiDuration ? '本轮 AI 话单' :
+        previousForm ? '上一轮填写字段' : condition.followupKey ? '本轮填写字段' : preRating ? '外部预评分接口' :
+        callTag && facts.previous?.callMethod ? '上一轮' + facts.previous.callMethod + '话单' :
         previous || priorRound ? '上一轮结果' : round ? '本轮结果' : '来件字段',
       outcome:skipped ? 'skipped' : inapplicable ? 'inapplicable' : matched === null ? 'missing' : matched ? 'matched' : 'unmatched'
     };
@@ -1864,6 +1912,9 @@
     const missing = matched === null;
     const direction = missing ? null : (matched ? cleaning.onMatch : cleaning.onMismatch);
     const conditionsText = conditions.map(condition => describeCondition(condition,receipt.inputProfile.fields));
+    const expression = conditionsText.join(logic === 'or' ? ' 或 ' : ' 且 ');
+    const conditionText = logic === 'not' && expression ? '非（' + expression + '）' : expression || '未设限制';
+    const logicText = conditions.length ? {or:'任一条件满足',not:'对整组的「与」结果取反'}[logic] || '全部条件满足' : '无附加条件';
     const missingFields = new Set();
     const evidence = Object.fromEntries(conditions.map((condition,index) => {
       const checks = settings.matches(condition,facts);
@@ -1873,10 +1924,10 @@
       const result = checks === null ? '缺少判定值' : checks ? '满足' : '不满足';
       return ['条件 ' + (index + 1),conditionsText[index] + '（实际 ' + value + '，' + result + '）'];
     }));
-    const flow = {nodeId:'flow',node:'流入规则',condition:conditionsText.join(logic === 'or' ? ' 或 ' : ' 且 ') || '未设限制',
+    const flow = {nodeId:'flow',node:'流入规则',condition:conditionText,
       branch:missing ? 'missing' : matched ? 'matched' : 'unmatched',
       result:missing ? '流入条件暂无法判定' : matched ? '满足流入条件' : '不满足流入条件',
-      evidence,actual:missing ? '缺少判定值' : (logic === 'or' ? '任一条件满足' : '全部条件满足') + ' · ' + (matched ? '成立' : '不成立'),
+      evidence,actual:missing ? '缺少判定值' : logicText + ' · ' + (matched ? '成立' : '不成立'),
       action:missing ? '转待处理' : direction === 'sameNumber' ? '进入在途任务过滤' : '过滤并结束'};
     receipt.trace.push(flow);
     if (direction !== 'sameNumber') {
@@ -2945,7 +2996,7 @@
   }
 
   function currentRoundFacts(task, intake, {result,details,options,note,nextAt,completedAt,callStatus,leadStatus,tags,callMethod,aiSupplierId,aiTags,aiCallStatus,aiDurationSeconds}) {
-    const deliveryFollowup = {details,options,note,nextAt,completedAt};
+    const deliveryFollowup = {details,options,result,note,nextAt,completedAt};
     if (callMethod === '企微培育') {
       const intentLevel = clean(details?.intentLevel);
       return {...intake, deliveryFollowup,previous:{result,intentLevel,callMethod},
@@ -4051,7 +4102,7 @@
     const parent = strategyPathFor(template.rules,parentId)?.at(-1);
     const callMethod = original?.callMethod || nurtureMethod(parent ? nurtureAction(parent) : receipt.nurtureAction);
     const sourceFacts = event === roundCompleteEvent ? roundFacts : previousFacts;
-    facts.deliveryFollowup = {details:sourceFacts?.details,options:sourceFacts?.options,
+    facts.deliveryFollowup = {details:sourceFacts?.details,options:sourceFacts?.options,result:sourceFacts?.result,
       note:sourceFacts?.note,nextAt:sourceFacts?.nextAt,completedAt:sourceFacts?.completedAt};
     const previous = {
       result:clean(sourceFacts?.result),callStatus:clean(sourceFacts?.callStatus),

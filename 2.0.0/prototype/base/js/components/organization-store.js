@@ -6,12 +6,71 @@
     const fixedSpecialDemo=clone(seed.accounts.find(a=>a.id==='DEMO-AI-PLATFORM'));
     const fixedBuiltinPages=clone(seed.accounts.find(a=>a.id==='ACC-SUPER-001').platform.pages);
     const originalSeed=clone({brands:seed.brands,tenants:seed.tenants,accounts:seed.accounts});
+    const retiredTenantIds=new Set(seed.retiredMockOrganization?.tenantIds || []);
+    const retiredAccountIds=new Set(seed.retiredMockOrganization?.accountIds || []);
     const key=session.prefix+'organization';let data,unknown=new Map(),listeners=[],referenceResolver=null,integrationResolver=null;
     const roles=['operator','admin'];
     function baseline(){return {version:1,revision:0,...clone(originalSeed),audit:[],operations:[]};}
-    function read(){let raw;try{raw=storage.getItem(key);}catch(_){throw Error('读取失败，请重试；已保存数据保留。');}if(raw===null)return baseline();try{const d=JSON.parse(raw);if(d.version!==1||!['brands','tenants','accounts','audit','operations'].every(k=>Array.isArray(d[k])))throw Error();return d;}catch(_){throw Error('组织资料格式异常，原数据已保留，请先核对。');}}
-    function apply(d){d=clone(d);if(fixedSpecialDemo&&!d.accounts.some(a=>a.id===fixedSpecialDemo.id))d.accounts.push(clone(fixedSpecialDemo));const builtin=d.accounts.find(a=>a.id==='ACC-SUPER-001');if(builtin?.platform)builtin.platform.pages=clone(fixedBuiltinPages);for(const kind of ['accounts','tenants'])for(const row of seed.syntheticLegacy?.[kind]||[])if(!d[kind].some(x=>x.id===row.id))d[kind].push(clone(row));data=d;seed.brands=clone(d.brands);seed.tenants=clone(d.tenants);seed.accounts=clone(d.accounts);}
-    function load(){apply(read());return snapshot();}
+    function pruneRetiredFixtures(d) {
+      const tenantCount=d.tenants.length, accountCount=d.accounts.length;
+      d.tenants=d.tenants.filter(row=>!retiredTenantIds.has(row.id));
+      d.accounts=d.accounts.filter(row=>!retiredAccountIds.has(row.id));
+      let changed=d.tenants.length!==tenantCount || d.accounts.length!==accountCount;
+      for (const account of d.accounts) {
+        if (Array.isArray(account.memberships)) {
+          const memberships=account.memberships.filter(member=>!retiredTenantIds.has(member.tenantId));
+          if (memberships.length!==account.memberships.length) {
+            account.memberships=memberships;
+            changed=true;
+          }
+        }
+        if (Array.isArray(account.platform?.tenantIds)) {
+          const tenantIds=account.platform.tenantIds.filter(id=>!retiredTenantIds.has(id));
+          if (tenantIds.length!==account.platform.tenantIds.length) {
+            account.platform.tenantIds=tenantIds;
+            changed=true;
+          }
+        }
+      }
+      return changed;
+    }
+    function read(persistRetirement=false) {
+      let raw,d;
+      try { raw=storage.getItem(key); } catch (_) { throw Error('读取失败，请重试；已保存数据保留。'); }
+      try {
+        d=raw===null ? baseline() : JSON.parse(raw);
+        if (d.version!==1 || !['brands','tenants','accounts','audit','operations'].every(k=>Array.isArray(d[k]))) throw Error();
+      } catch (_) { throw Error('组织资料格式异常，原数据已保留，请先核对。'); }
+      const changed=pruneRetiredFixtures(d);
+      if (!persistRetirement || raw===null || !changed || !Number.isSafeInteger(d.revision) ||
+          d.revision<0 || d.revision>=Number.MAX_SAFE_INTEGER) return d;
+      try {
+        if (storage.getItem(key)!==raw) return read();
+        const next={...d,revision:d.revision+1};
+        storage.setItem(key,JSON.stringify(next));
+        return next;
+      } catch (_) {
+        // The active directory stays usable, and the next successful write keeps the cleanup.
+        return d;
+      }
+    }
+    function apply(d) {
+      d=clone(d);
+      if (fixedSpecialDemo && !d.accounts.some(a=>a.id===fixedSpecialDemo.id)) d.accounts.push(clone(fixedSpecialDemo));
+      const builtin=d.accounts.find(a=>a.id==='ACC-SUPER-001');
+      if (builtin?.platform) builtin.platform.pages=clone(fixedBuiltinPages);
+      const retiredByKind={accounts:retiredAccountIds,tenants:retiredTenantIds};
+      for (const kind of ['accounts','tenants']) {
+        for (const row of seed.syntheticLegacy?.[kind] || []) {
+          if (!retiredByKind[kind].has(row.id) && !d[kind].some(item=>item.id===row.id)) d[kind].push(clone(row));
+        }
+      }
+      data=d;
+      seed.brands=clone(d.brands);
+      seed.tenants=clone(d.tenants);
+      seed.accounts=clone(d.accounts);
+    }
+    function load(){apply(read(true));return snapshot();}
     const snapshot=()=>clone(data);
     const ctx=()=>session.context();
     const globalAdministrator=()=>session.isGlobalAdministrator(ctx());

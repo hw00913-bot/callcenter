@@ -152,53 +152,23 @@
       (item.categoryId === category.categoryId ? category.category : item.categoryId);
   }
 
-  function conditionFields(purpose,context,categoryId,previousMethod,previousTargetId) {
+  function conditionFields(purpose,context,categoryId) {
     if (purpose === 'intake') return catalog.intakeFieldProfile(context,categoryId).fields;
     if (purpose === 'allocation') return [...catalog.leadFields,...catalog.historyFields];
     if (purpose === 'strategy-entry' || purpose === 'strategy-round') {
       return catalog.strategyConditionFields(purpose === 'strategy-entry' ? '接入后' : catalog.roundCompleteEvent,
-        context,categoryId,previousMethod,previousTargetId)
+        context,categoryId)
         .filter(field => !field.legacy);
     }
     if (purpose === 'round') {
-      return catalog.strategyConditionFields(catalog.roundCompleteEvent,context,categoryId)
+      return catalog.legacyStrategyRoundFields(context,categoryId)
         .filter(field => !field.legacy && field !== catalog.unlimitedStrategyField);
     }
     return catalog.nurtureConditionFields('接入后',context,categoryId).filter(field => !field.legacy);
   }
 
-  function previousConditionSource(view,purpose,path) {
-    const parent = purpose === 'strategy-round' && path.length > 3 ? pathValue(view.draft,path.slice(0,-3)) : null;
-    const previousMethod = view.strategyPreviousMethod ?? parent?.actions?.find(action => action !== '继续');
-    const previousTargetId = view.strategyPreviousTargetId ?? parent?.[catalog.outboundFields[previousMethod]?.id];
-    return {previousMethod,previousTargetId};
-  }
-
-  function fieldsForConditionPath(view,purpose,path) {
-    const {previousMethod,previousTargetId} = previousConditionSource(view,purpose,path);
-    return conditionFields(purpose,view.context,view.draft.categoryId,previousMethod,previousTargetId);
-  }
-
-  function strategyConditionProfile(view,path) {
-    const {previousMethod,previousTargetId} = previousConditionSource(view,'strategy-round',path);
-    return catalog.strategyConditionProfile?.(view.context,previousMethod,previousTargetId);
-  }
-
-  function strategyConditionSourceNote(view,path) {
-    const profile = strategyConditionProfile(view,path);
-    const pathAttribute = ' data-config-strategy-condition-profile="' + pathData(path) + '"';
-    if (!profile || profile.status === 'none') {
-      const {previousTargetId} = previousConditionSource(view,'strategy-round',path);
-      return previousTargetId ? '<span hidden'+pathAttribute+'></span>' : '';
-    }
-    const title = profile.taskName ? '上一轮任务「' + profile.taskName + '」' : '上一轮外呼任务';
-    const messages = {
-      ready:'条件选项来自' + title + '，判定时读取该轮结果。',
-      partial:title + '的部分条件选项暂未提供。',
-      unavailable:title + '的条件选项暂不可用。'
-    };
-    return '<p class="sc-note" role="status"'+pathAttribute+' data-config-task-condition-status="' + e(profile.status) + '">' +
-      e((messages[profile.status] || '') + (profile.reason ? ' ' + profile.reason : '')) + '</p>';
+  function fieldsForCondition(view,purpose) {
+    return conditionFields(purpose,view.context,view.draft.categoryId);
   }
 
   function fieldOperators(field) {
@@ -261,7 +231,8 @@
 
   function conditionValueField(path,field,value,multi) {
     if (Array.isArray(field?.options)) {
-      if (field.customCondition && !field.options.length) return '<p class="sc-note" role="status">此自定义字段暂无启用选项，请先在字段配置中维护。</p>';
+      if (field.customCondition && !field.options.length) return '<p class="sc-note" role="status">' +
+        e(field.emptyHint || '此自定义字段暂无启用选项，请先在字段配置中维护。') + '</p>';
       if (multi) return standardValuesPicker(path,field.options,value);
       const selected = standardValue(field.options,value);
       return select(path,selected,'标准值',[emptyOption('请选择'),...includeStoredOption(field.options,selected)]);
@@ -302,7 +273,20 @@
         '<p class="sc-note">同一条件填写多个值时，命中任一值即满足；选「不等于」时，所有值均不命中才满足。</p>' : '') +
       values.map((condition,index) => {
         const row = [...path,index];
-        const field = fields.find(item => item.key === condition.field) || catalog.fields.find(item => item.key === condition.field);
+        const available = fields.find(item => item.key === condition.field);
+        const field = available || catalog.fields.find(item => item.key === condition.field);
+        if (purpose === 'strategy-round' && !available) {
+          const name = condition.followupLabel || field?.label || condition.field;
+          const comparison = catalog.operators.find(item => item.value === condition.operator)?.label || condition.operator;
+          const value = Array.isArray(condition.value) ? condition.value.join('、') : condition.value;
+          return '<div class="sc-condition-row" data-config-unary>' +
+            select([...row,'field'],condition.field,'条件字段',[
+              {value:condition.field,label:name + '（历史条件）',disabled:true},...fieldOptions
+            ],'condition','field') +
+            '<div class="sc-field"><span>原条件</span><p class="sc-value">' +
+            e([comparison,value].filter(Boolean).join(' ')) + '</p></div>' +
+            control('移除','remove',path,index,false,'移除条件 ' + (index + 1)) + '</div>';
+        }
         if (field?.legacy) {
           const comparison = catalog.operators.find(item => item.value === condition.operator)?.label || condition.operator;
           return '<div class="sc-condition-row" data-config-unary><div class="sc-field"><span>' +
@@ -318,8 +302,10 @@
         const requiresReselection = (field?.taskCondition || field?.customCondition || field?.sourceFieldId && Array.isArray(field.options)) && !unary &&
           (Array.isArray(condition.value) ? condition.value : [condition.value]).some(value => value &&
             !field.options.some(option=>option.value===standardValue(field.options,value)));
-        const source = unlimited ? '' : purpose === 'intake' ? '本次天网来件' : conditionSource(condition.field,purpose);
-        const callbackEligible = coldCallback && ['round.result','previous.result'].includes(condition.field) && condition.operator==='equal';
+        const source = unlimited ? '' : purpose === 'strategy-round' ? '上一轮填写字段' :
+          purpose === 'intake' ? '本次天网来件' : conditionSource(condition.field,purpose);
+        const callbackEligible = coldCallback && condition.operator==='equal' &&
+          (field?.followupKey==='visitResult' || ['round.result','previous.result'].includes(condition.field));
         const callback = callbackEligible ? '<div class="sc-cold-callback" data-config-cold-callback' +
           (catalog.coldCallbackSelected(condition,field) ? '' : ' hidden') + '>' +
           input([...row,'coldCallbackMinDays'],condition.coldCallbackMinDays ?? '',
@@ -460,7 +446,7 @@
     return '<div data-config-cleaning>' +
       '<section class="sc-block" data-config-node="flow" tabindex="-1"><div class="sc-section-head">' +
       '<h3>流入规则配置</h3><span class="sc-note">读取本次来件</span></div>' +
-      '<div class="sc-grid">' + select(['cleaning','logic'],cleaning.logic,'多条条件如何判定',ruleLogic.slice(0,2)) + '</div>' +
+      '<div class="sc-grid">' + select(['cleaning','logic'],cleaning.logic,'多条条件如何判定',ruleLogic) + '</div>' +
       conditions(cleaning.conditions,['cleaning','conditions'],'intake','没有设置判断条件时，来件默认命中。',profile.fields) +
       '<div class="sc-cleaning-outcomes"><div data-config-branch="matched">' +
       select(['cleaning','onMatch'],cleaning.onMatch,'满足条件时',catalog.cleaningRoutes,'cleaning-route') +
@@ -713,11 +699,12 @@
   function ruleConditions(view,rule,content) {
     const pending = !view.readOnly && rule.actions.find(action => catalog.outboundFields[action] &&
       !rule[catalog.outboundFields[action].id]);
-    const body = pending ? '<p class="sc-note" role="status">请先选择目标'+e(pending)+'任务，再配置条件。</p>' : content;
+    const note = pending ? '<p class="sc-note" role="status">可先配置条件。提交前请选择本租户可用的'+
+      e(pending)+'任务。</p>' : '';
     const coldWindow = rule.actions.includes('转冷线索') ?
       '<p class="sc-note" data-config-cold-window-condition role="status">'+
         e(coldWindowConditionText(rule.coldWindowDays))+'</p>' : '';
-    return '<div class="sc-rule-conditions" data-config-rule-conditions>'+coldWindow+body+'</div>';
+    return '<div class="sc-rule-conditions" data-config-rule-conditions>'+coldWindow+note+content+'</div>';
   }
 
   function flatNurtureFields(view,rule,path,{fixedEvent = false,fixedCold = false} = {}) {
@@ -881,18 +868,19 @@
     const {readOnly} = view;
     const purpose = entry ? 'strategy-entry' : 'strategy-round';
     const conditionPath = [...path,'conditions'];
-    const available = fieldsForConditionPath(view,purpose,conditionPath);
-    const source = entry ? '' : strategyConditionSourceNote(view,conditionPath);
+    const available = fieldsForCondition(view,purpose);
+    const unavailable = !entry && !available.some(field=>field !== catalog.unlimitedStrategyField) ?
+      '<p class="sc-note" role="status">当前二级分类暂无可用于判断的填写字段。</p>' : '';
     if (!catalog.deliveryActions.includes(action)) {
-      return source + conditions(rule.conditions,conditionPath,purpose,'无附加条件时命中本策略。',available,undefined,view.context,view.draft.categoryId,
+      return unavailable + conditions(rule.conditions,conditionPath,purpose,'无附加条件时命中本策略。',available,undefined,view.context,view.draft.categoryId,
         {coldCallback:!entry && action==='转冷线索'});
     }
-    const facts = entry ? '读取本次来件字段' : '读取刚完成轮次的通话状态、回访结果、线索状态和意向等级';
+    const facts = entry ? '读取本次来件字段' : '读取上一轮已保存的填写字段';
     const empty = readOnly ? '此版本无附加条件。' : '请添加下发条件。若此策略可无条件下发，选择「不限」。';
     return '<section class="sc-block" data-config-delivery-criteria><h4>' + (entry ? '下发判定条件' : '旧版下发判定条件') + '</h4>' +
       '<p class="sc-note">' + facts + '。' +
       (entry ? '命中并选中本策略时，按下发对象和意向门店办理。' : '规则命中并被选中时，任务进入待下发。') + '</p>' +
-      source +
+      unavailable +
       '<div class="sc-grid">' + select([...path,'logic'],rule.logic,'如何满足条件',ruleLogic) + '</div>' +
       conditions(rule.conditions,conditionPath,purpose,empty,available,'添加下发条件',view.context,view.draft.categoryId) + '</section>';
   }
@@ -956,6 +944,22 @@
       (canHaveChildren || hasChildren ? strategyGroup(view,rule.children,[...path,'children'],rule) : '') + '</details>';
   }
 
+  function roundDeliveryConfig(view, parent) {
+    const parentName = e(parent.name || '未命名策略');
+    const deliveryJump = view.inFlow ? 'data-flow-edit-delivery data-flow-delivery-context="' + parentName + '"' :
+      'data-config-edit-delivery="' + parentName + '"';
+    const status = deliveryReferenceStatus(view);
+    const editDelivery = view.readOnly || !view.draft.categoryId ? '' :
+      '<button type="button" class="btn btn-sm" ' + deliveryJump + '>' +
+      (view.inFlow ? '配置下发规则' : '配置下发模板') + '</button>';
+    return '<div class="sc-delivery-config" data-config-round-delivery><div class="sc-delivery-config-info">' +
+      '<div class="sc-delivery-config-title"><h3>' + (view.inFlow ? '下发判定' : '本轮完成后 · 下发判定') +
+      '</h3>' + deliveryStatusMarkup(status) + '</div>' +
+      '<p class="sc-note" data-config-delivery-details>' + e(status.detail) + '</p>' +
+      (view.inFlow ? '<p class="sc-note">当前培育模板的各轮共用这套规则。</p>' : '') +
+      '</div>' + editDelivery + '</div>';
+  }
+
   function strategyGroup(view,rules,path,parent = null) {
     const entry = !parent;
     const renderRules = indexes => indexes.map(index => strategyNode(view,rules[index],index,[...path,index],entry,indexes)).join('');
@@ -968,21 +972,12 @@
         renderRules(continueRules) + '</section>';
     }
     const deliveryRules = usesTemplateDelivery(view) ? [] : strategyPeers(rules,false,true);
-    const parentName = e(parent.name || '未命名策略');
-    const deliveryJump = view.inFlow ? 'data-flow-edit-delivery data-flow-delivery-context="' + parentName + '"' :
-      'data-config-edit-delivery="' + parentName + '"';
-    const deliveryStatus = deliveryReferenceStatus(view);
-    const editDelivery = view.readOnly || !view.draft.categoryId ? '' :
-      '<button type="button" class="btn btn-sm" ' + deliveryJump + '>配置下发模板</button>';
     const addFollowup = view.readOnly ? '' : '<div class="sc-inline-tools">' +
       control(continueRules.length ? '添加同级策略' : '添加后续策略','strategy-add',path) +
       (view.draft.categoryId !== 'lxs' ? control('添加转冷规则','strategy-add-cold',path) : '') + '</div>';
     const routingHelp = deliveryRules.length ? '当前引用旧版下发模板。保存新版模板规则后，按新版规则判断下发。' :
       '本轮完成后按引用的下发模板先判断下发，未命中再判断后续培育。';
-    return section + '<div class="sc-delivery-config" data-config-round-delivery><div class="sc-delivery-config-info">' +
-      '<div class="sc-delivery-config-title"><h3>本轮完成后 · 下发判定</h3>' + deliveryStatusMarkup(deliveryStatus) + '</div>' +
-      '<p class="sc-note" data-config-delivery-details>' + e(deliveryStatus.detail) + '</p>' +
-      '</div>' + editDelivery + '</div><p class="sc-note">' + routingHelp + '</p>' + renderRules(deliveryRules) +
+    return section + roundDeliveryConfig(view,parent) + '<p class="sc-note">' + routingHelp + '</p>' + renderRules(deliveryRules) +
       '<div class="sc-strategy-group-heading"><h3>后续培育</h3>' + addFollowup + '</div>' +
       renderRules(continueRules) + groupFallbackSettings(view,rules,path,parent) + '</section>';
   }
@@ -1050,8 +1045,8 @@
       const action = actionOf(rule);
       const canHaveChildren = !rule.fallback && (catalog.nurtureStrategyActions.includes(action) || rule.children.length);
       const childPath = [...path,'children'];
-      const next = canHaveChildren ? '<section class="sc-workspace-next"><h3>本轮结束后</h3><p class="sc-note">先判断下发；未命中再按组内优先级判断后续培育。</p>' +
-        '<div class="sc-inline-tools">' +
+      const next = canHaveChildren ? '<section class="sc-workspace-next"><h3>本轮结束后</h3><p class="sc-note">先判断下发。未命中时，再按组内优先级判断后续培育。</p>' +
+        roundDeliveryConfig(view,rule) + '<div class="sc-inline-tools">' +
         control(visibleChildren(rule) ? '添加同级后续策略' : '添加后续策略','strategy-add',childPath) +
         (draft.categoryId !== 'lxs' ? control('添加转冷规则','strategy-add-cold',childPath) : '') +
         (!rule.children.some(child=>child.fallback) ? control('添加本组兜底','strategy-add-fallback',childPath) : '') +
@@ -1148,10 +1143,14 @@
     const rows = draft.fieldsByChannel?.[kind]?.[channel] || [];
     const path = ['fieldsByChannel',kind,channel];
     const used = new Set(rows.map(row=>row.fieldId));
+    const legacyRequired = rows.filter(row=>row.required === true);
+    const missingHint = legacyRequired.length && readOnly ?
+      '此版本的历史必填字段缺值时会拦截下发，其余缺值字段会省略。' :
+      (legacyRequired.length ? '保存新版后，' : '') + '取不到值的字段会省略。';
     return '<section class="sc-block sc-output-fields" data-config-delivery-output="'+e(channel)+'"><div class="sc-section-head"><h4>下发字段</h4>'+
       (readOnly ? '' : control('添加下发字段','delivery-output-add',path,null,rows.length>=50 || !fields.some(field=>!used.has(field.id))))+
       '</div><p class="sc-note">指定值留空时，'+(ai ? '从所选的本轮 AI 结果取值。' : '直接取本轮坐席已保存的填写值。')+
-      '标记为接收方必填的字段取不到值时不会下发，选填字段取不到则不传。线索编号和门店仍由系统处理。</p>'+
+      missingHint+'线索编号和门店由系统处理。</p>'+
       (rows.length ? '' : '<p class="sc-note">'+(fields.length ? '未增配业务字段，保留原有下发映射。' : '当前分类暂无可配置的填写字段。')+'</p>')+
       rows.map((row,index)=>{
         const p=[...path,index];
@@ -1162,9 +1161,8 @@
           input([...p,'fixedValue'],row.fixedValue,'指定下发值（选填）',{max:500,placeholder:'留空取本轮结果'})+
           (ai ? select([...p,'sourceId'],row.sourceId,'留空时的 AI 取数来源',
             [emptyOption(fixed ? '已指定值，可不选' : '请选择本轮 AI 来源'),...includeStoredOption(sources,row.sourceId,row.sourceLabel)]) : '')+
-          '</div><div class="sc-output-row-tools"><label><input type="checkbox" data-config-path="'+pathData([...p,'required'])+
-          '"'+(row.required?' checked':'')+'> 接收方必填</label>'+
-          (readOnly?'':control('移除','remove',path,index,false,'移除下发字段 '+(index+1)))+'</div></div>';
+          '</div>'+(readOnly?'':'<div class="sc-output-row-tools">'+
+            control('移除','remove',path,index,false,'移除下发字段 '+(index+1))+'</div>')+'</div>';
       }).join('')+'</section>';
   }
 
@@ -1179,8 +1177,8 @@
       const selected = tabs[kind] || 'manual';
       return '<div class="sc-block" data-config-delivery-mode="' + channel + '"' + (readOnly || channel===selected?'':' hidden') + '><div class="sc-section-head">' +
         '<h4>' + (readOnly?e(label)+' · ':'') + '下发条件</h4>' + (readOnly?'':control('添加下发规则','delivery-rule',path)) + '</div>' +
-        (isAI ? '<p class="sc-note">标签读取当前租户类型和二级业务分类下已启用的供应商标签。' +
-          (aiSource.status!=='ready' ? '暂无可读取的标签配置。' : !aiSource.tags.length ? '当前分类暂无可用标签。' : '') +
+        (isAI ? '<p class="sc-note">条件使用当前租户类型和二级分类的中台标签。话单标签按模板保存时的映射判定。' +
+          (aiSource.status==='unavailable' ? e(aiSource.reason || '中台标签配置暂不可读取。') : '') +
           '状态和时长取本轮 AI 话单，缺值不会按 0 秒处理。</p>' : '') +
         (rules.length ? '' : '<p class="sc-note">暂无规则。</p>') +
         rules.map((rule,index)=>deliveryRule(rule,[...path,index],index,rules.length,label,directory)).join('') +
@@ -1215,10 +1213,12 @@
       '</div><div class="sc-condition-list">' +
       rule.conditions.map((condition,position) => {
         const row = [...conditionPath,position];
-        const available = fields.find(item => item.key === condition.field);
-        const field = available || catalog.deliveryConditionFields.find(item => item.key === condition.field);
-        const duration = condition.field===catalog.aiDurationKey;
         const isAI = path[0]==='aiCriteria';
+        const legacyTag = isAI && condition.field===catalog.aiDeliveryTagKey;
+        const available = fields.find(item => item.key === condition.field);
+        const field = available || (legacyTag ? {label:'供应商标签（历史配置）',options:condition.aiTagOptions || []} :
+          catalog.deliveryConditionFields.find(item => item.key === condition.field));
+        const duration = condition.field===catalog.aiDurationKey;
         const multi = !duration && Boolean(available || Array.isArray(condition.value));
         const valuesField = condition.aiTagOptions?.length && Array.isArray(field?.options) ? {...field,
           options:[...field.options,...condition.aiTagOptions.filter(tag=>!field.options.some(item=>item.value===tag.value))
@@ -1228,7 +1228,8 @@
           .map(item => ({value:item.key,label:item.label}));
         return '<div class="sc-condition-row"' + (multi ? ' data-config-multi-row' : '') + '>' +
           select([...row,'field'],condition.field,'条件字段',includeStoredOption(choices,condition.field,condition.followupLabel || field?.label),
-            'delivery-condition-field','field',isAI ? (condition.field===catalog.aiDeliveryTagKey?'供应商标签集':'本轮 AI 话单') :
+            'delivery-condition-field','field',isAI ? (legacyTag ? '供应商标签集' :
+              condition.field===catalog.aiCentralTagKey ? '中台标签集' : '本轮 AI 话单') :
               available?.followupKey ? '本轮填写字段' : available ? '本轮通话' : '') +
           (duration ? select([...row,'operator'],condition.operator,'比较方式',catalog.aiDurationOperators) :
             '<div class="sc-field"><span>比较方式</span><p class="sc-value" data-config-delivery-operator>等于</p></div>') +
@@ -2021,8 +2022,11 @@
     return true;
   }
 
-  function newCondition(view,purpose,path) {
-    const field = fieldsForConditionPath(view,purpose,path).find(item => item !== catalog.unlimitedStrategyField);
+  function newCondition(view,purpose) {
+    const fields = fieldsForCondition(view,purpose);
+    const field = fields.find(item => item !== catalog.unlimitedStrategyField) || fields[0];
+    if (!field) return null;
+    if (field === catalog.unlimitedStrategyField) return {field:field.key};
     const operator = fieldOperators(field)[0].value;
     return {field:field.key,operator,...(unaryOperator(operator) ? {} : {value:''})};
   }
@@ -2034,7 +2038,7 @@
       const byKind = view.draft.fieldsByChannel ||= {};
       const channels = byKind[path[1]] ||= {};
       const fields = channels[path[2]] ||= [];
-      fields.push({fieldId:'',fixedValue:'',required:false,sourceId:''});
+      fields.push({fieldId:'',fixedValue:'',sourceId:''});
       return fields.length-1;
     }
     const current = pathValue(view.draft,path);
@@ -2066,8 +2070,10 @@
       const fields = (path[0]==='aiCriteria' ? catalog.aiDeliveryRuleFieldsFor : catalog.deliveryRuleFieldsFor)(view.context,view.draft.categoryId);
       const condition=nextDeliveryField(fields,rows);
       if (condition) rows.push(condition);
-    } else if (operation.startsWith('condition-')) rows.push(newCondition(view,operation.slice(10),path));
-    else if (operation === 'nurture-action') {
+    } else if (operation.startsWith('condition-')) {
+      const condition = newCondition(view,operation.slice(10));
+      if (condition) rows.push(condition);
+    } else if (operation === 'nurture-action') {
       rows.push('人工外呼');
       pathValue(view.draft,path.slice(0,-1)).manualAssignment ||= defaultManualAssignment();
     } else if (operation === 'manual-filter') {
@@ -2138,17 +2144,13 @@
 
   function openStrategyDraft(view,parentForm,title,node,options,apply) {
     const {parent,fixedCold,legacy = false,fixedEvent} = options;
-    const strategyPreviousMethod = parent?.actions.find(action => action !== '继续');
-    const strategyPreviousTargetId = parent?.[catalog.outboundFields[strategyPreviousMethod]?.id];
     const {categoryId} = view.draft;
     const draft = {categoryId,strategyTree:!legacy,roundFlow:view.draft.roundFlow,rules:[node]};
-    const child = {...view,draft,strategyPreviousMethod,strategyPreviousTargetId};
+    const child = {...view,draft};
     const path = ['rules',0];
     const confirm = close => {
       if (!parentForm.isConnected) return close();
-      const checked = catalog.validateStrategyDraft(view.state,DSession.context(),view.book,categoryId,node,{
-        previousMethod:strategyPreviousMethod,previousTargetId:strategyPreviousTargetId,legacy
-      });
+      const checked = catalog.validateStrategyDraft(view.state,DSession.context(),view.book,categoryId,node,{legacy});
       if (checked.error) {
         feedback.textContent = checked.error;
         return;
@@ -2359,13 +2361,12 @@
 
   function bindOutboundTaskFields(view,form,render) {
     const blocks = [...form.querySelectorAll('[data-config-outbound-action]')];
-    const sourcePaths = [...form.querySelectorAll('[data-config-strategy-condition-profile]')]
-      .map(node => JSON.parse(node.dataset.configStrategyConditionProfile));
     const directory = window.DSkynetOutboundTargets;
-    const aiDelivery=form.matches('[data-config-ai-delivery]') || Boolean(form.querySelector('[data-config-ai-delivery]'));
-    if ((!blocks.length && !sourcePaths.length && !aiDelivery) || !directory) return;
-    const profileSignature = () => JSON.stringify([sourcePaths.map(path=>strategyConditionProfile(view,path)),
-      aiDelivery ? catalog.aiDeliveryOptions(view.context,view.draft.categoryId) : null]);
+    const isDeliveryRuleDialog = form.matches('[data-config-ai-delivery]');
+    const aiDelivery = isDeliveryRuleDialog || Boolean(form.querySelector('[data-config-ai-delivery]'));
+    if ((!blocks.length && !aiDelivery) || !directory) return;
+    const profileSignature = () => aiDelivery ? JSON.stringify(catalog.aiDeliveryOptions(view.context,view.draft.categoryId)) : '';
+    const renderedProfile = profileSignature();
     let reading = false;
     function update() {
       if (!form.isConnected) return;
@@ -2381,14 +2382,15 @@
     async function refresh() {
       if (reading) return;
       reading = true;
-      const previousProfile = profileSignature();
       try {
-        const pending = directory.load(view.context);
+        const pending = aiDelivery ? directory.loadAiDeliveryOptions(view.context,view.draft.categoryId) : directory.load(view.context);
         update();
         await pending;
       } catch (_) { /* Directory status is shown next to each target field. */ }
       reading = false;
-      if (form.isConnected && previousProfile !== profileSignature()) {
+      // The rule dialog saves back to this exact parent form. Let the active dialog refresh first.
+      const canRender = isDeliveryRuleDialog || !document.querySelector('form[data-config-ai-delivery]');
+      if (form.isConnected && canRender && renderedProfile !== profileSignature()) {
         rememberStrategyExpansion(view,form);
         render(form.ownerDocument.activeElement?.dataset.configPath);
         return;
@@ -2402,16 +2404,22 @@
     void refresh();
   }
 
-  function refreshAiSceneTargets() {
+  function refreshAiConfiguration() {
     const forms = new Set([...document.querySelectorAll('[data-config-outbound-action="AI 外呼"]')]
       .map(node=>node.closest('form')).filter(Boolean));
+    const ruleDialog = [...document.querySelectorAll('form[data-config-ai-delivery]')].at(-1);
+    if (ruleDialog) forms.add(ruleDialog);
+    else document.querySelectorAll('[data-config-ai-delivery]').forEach(node=>{
+      const editor = node.closest('form');
+      if (editor) forms.add(editor);
+    });
     for (const form of forms) form.dispatchEvent(new Event('refresh-ai-scene-targets'));
   }
 
   window.addEventListener('storage',event=>{
-    if (event.key?.startsWith(DSession.prefix+'ai-config:tenant:')) refreshAiSceneTargets();
+    if (event.key===DSession.prefix+'ai-config:tenant:'+DSession.context()?.scope.id) refreshAiConfiguration();
   });
-  window.addEventListener('focus',refreshAiSceneTargets);
+  window.addEventListener('focus',refreshAiConfiguration);
 
   function priorityPeers(rows,path,mode,from) {
     if (!Array.isArray(rows) || !rows[from] || rows[from].fallback) return [];
@@ -2565,7 +2573,7 @@
       const wrapper = element.closest('.sc-condition-row')?.querySelector('[data-config-cold-callback]');
       if (!list || !wrapper) return;
       const condition = pathValue(view.draft,path.slice(0,-1));
-      const field = fieldsForConditionPath(view,list.dataset.configConditions,path.slice(0,-2)).find(item=>item.key===condition.field);
+      const field = fieldsForCondition(view,list.dataset.configConditions).find(item=>item.key===condition.field);
       wrapper.hidden = !catalog.coldCallbackSelected(condition,field);
     }
     form.onchange = event => {
@@ -2618,7 +2626,14 @@
       setPath(view.draft,path,reactive === 'strategy-action' ? [element.value] : element.value);
       if (reactive === 'condition') {
         const purpose = element.closest('[data-config-conditions]').dataset.configConditions;
-        const field = fieldsForConditionPath(view,purpose,path.slice(0,-2)).find(item => item.key === element.value);
+        const field = fieldsForCondition(view,purpose).find(item => item.key === element.value);
+        if (purpose === 'strategy-round') {
+          delete parent.followupKey;
+          delete parent.followupLabel;
+          delete parent.taskValueAliases;
+          delete parent.coldCallbackMinDays;
+          delete parent.coldCallbackResult;
+        }
         if (field === catalog.unlimitedStrategyField) {
           delete parent.operator;
           delete parent.value;
@@ -2632,6 +2647,7 @@
         parent.value = '';
         parent.operator = 'equal';
         delete parent.aiTagOptions;
+        delete parent.centralTagAliases;
       } else if (reactive === 'delivery-target-type' || reactive === 'delivery-audit') {
         if (reactive === 'delivery-target-type') {
           parent.deliveryTargetId = '';

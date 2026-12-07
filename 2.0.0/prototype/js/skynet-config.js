@@ -544,32 +544,22 @@
     })),customCondition:true};
   }
 
-  function strategyConditionProfile(context,previousMethod,previousTargetId) {
-    if (!Object.hasOwn(outboundFields,previousMethod) || !previousTargetId) return {status:'none'};
-    const actual = tenantContext(context);
-    if (actual) {
-      try {
-        const profile = window.DSkynetOutboundTargets?.conditionProfile?.(actual,previousMethod,previousTargetId);
-        if (profile?.status) return profile;
-      } catch (_) { /* Keep the common fields available if the task profile cannot be read. */ }
-    }
-    return {status:'unavailable',reason:'上一轮任务的专用条件选项暂无法读取。'};
+  function legacyStrategyRoundFields(context,categoryId) {
+    return nurtureConditionFields(roundCompleteEvent,context,categoryId).map(field=>
+      field.key.startsWith('round.') && !field.legacy ? {...field,label:field.label.replace(/^本轮/,'上一轮')} : field);
   }
 
-  function strategyConditionFields(event,context,categoryId,previousMethod,previousTargetId) {
+  function strategyConditionFields(event,context,categoryId) {
     if (event === '接入后') return [unlimitedStrategyField,...nurtureConditionFields(event,context,categoryId).filter(field => !field.key.startsWith('previous.'))];
-    const tagField = previousCallTagField(previousMethod);
-    const {fields:taskFields} = strategyConditionProfile(context,previousMethod,previousTargetId);
-    return [unlimitedStrategyField,...nurtureConditionFields(event,context,categoryId).flatMap(field => {
-      if (field === previousCallTags) return tagField ? [tagField] : [];
-      if (field.key.startsWith('round.') && !field.legacy) {
-        return [{...field,label:field.label.replace(/^本轮/,'上一轮')}];
-      }
-      return [field];
-    })].map(field => {
-      const options = taskFields?.[field.key];
-      return options?.length && !field.customCondition ? {...field,type:'select',options,taskCondition:true} : field;
+    const filling = configuredFollowupDefinitions(context,categoryId).flatMap(definition => {
+      const id = text(definition.id), label = text(definition.label);
+      const type = Object.hasOwn(importTypes,definition.type) ? importTypes[definition.type] : '';
+      if (!id || !label || !type) return [];
+      const followupKey = window.DReview21DccFollowupFields?.fieldKey?.(definition) || 'field:'+id;
+      const field = {key:'previous.form:'+id,label:'上一轮'+label,type,followupKey};
+      return [['select','multiselect'].includes(type) ? choiceCondition(field,definition) : field];
     });
+    return [unlimitedStrategyField,...filling.filter(field=>filling.filter(item=>item.followupKey===field.followupKey).length===1)];
   }
 
   function resolveFact(facts, key) {
@@ -855,7 +845,7 @@
   }
 
   function normalizeCleaning(cleaning, book, categoryId, profile) {
-    requireValue(cleaning && ['and','or'].includes(cleaning.logic),'请选择清洗条件的匹配方式。');
+    requireValue(cleaning && ['and','or','not'].includes(cleaning.logic),'请选择清洗条件的匹配方式。');
     const {logic,onMatch,onMismatch,sameNumber} = cleaning;
     requireValue([onMatch,onMismatch].every(route => cleaningRoutes.some(item => item.value === route)),
       '请选择条件命中与未命中时的处理去向。');
@@ -1041,7 +1031,8 @@
   }
 
   function coldCallbackSelected(condition,field) {
-    if (!coldCallbackFields.has(condition?.field) || condition.operator!=='equal') return false;
+    if ((!coldCallbackFields.has(condition?.field) && field?.followupKey!=='visitResult') ||
+        condition?.operator!=='equal') return false;
     const option = coldCallbackOption(field);
     const keys = [option.value,option.label,...(option.aliases || []),'下次回访'];
     return (Array.isArray(condition.value) ? condition.value : [condition.value]).some(value=>keys.includes(value));
@@ -1066,16 +1057,24 @@
     return days;
   }
 
-  function normalizeNurtureRule(rule, categoryId, book, context, tenantSeatIds, allowedFields, requireDirectTarget) {
+  function normalizeNurtureRule(rule, categoryId, book, context, tenantSeatIds, allowedFields, requireDirectTarget, priorConditions = []) {
     requireValue(events.includes(rule?.event) && ['and','or','not'].includes(rule.logic),'请选择判定事件和条件关系。');
     requireValue(Array.isArray(rule.actions) && rule.actions.length && rule.actions.every(action => actions.includes(action)),
       '请为培育规则配置至少一个执行动作。');
     const fields = allowedFields ?? nurtureConditionFields(rule.event,context,categoryId);
-    const conditions = coldCallbackConditions(rule.conditions,conditionsFor(rule.conditions,fields,{nurture:true}),fields,
-      rule.event!== '接入后' && rule.actions.includes('转冷线索'));
+    requireValue(Array.isArray(rule.conditions),'请核对条件配置。');
+    const cold = rule.event !== '接入后' && rule.actions.includes('转冷线索');
+    const historical = new Map(priorConditions.map(condition=>[JSON.stringify(condition),condition]));
+    const conditions = rule.conditions.map(condition => {
+      const field = fields.find(item=>item.key===condition?.field);
+      const retained = !field && historical.get(JSON.stringify(condition));
+      if (retained) return copy(retained);
+      const [normalized] = coldCallbackConditions([condition],conditionsFor([condition],fields,{nurture:true}),fields,cold);
+      return field?.followupKey ? {...normalized,followupKey:field.followupKey,followupLabel:field.label} : normalized;
+    });
     const saved = {event:rule.event,logic:rule.logic,conditions,
       actions:[...rule.actions],...directDeliveryConfiguration(rule,context,requireDirectTarget,categoryId)};
-    if (saved.conditions.some(condition => condition.field === preRatingField.key)) {
+    if (fields.includes(preRatingField) && saved.conditions.some(condition => condition.field === preRatingField.key)) {
       const access = preRatingStatus(context,categoryId);
       requireValue(access.status === 'connected',access.message || '请先关联本业务分类的预评分应用。');
     }
@@ -1119,13 +1118,13 @@
       new Set(state.seats.filter(seat => seat?.tenant === state.tenant).map(seat => seat.id)) : null;
   }
 
-  function normalizeStrategyRule(rule,index,event,categoryId,book,context,tenantSeatIds,previousMethod,previousTargetId,requireDirectTarget) {
+  function normalizeStrategyRule(rule,index,event,categoryId,book,context,tenantSeatIds,requireDirectTarget,priorConditions) {
     requireValue(rule.fallback === undefined || typeof rule.fallback === 'boolean','请核对策略的兜底设置。');
     const fallback = rule.fallback === true;
     const name = text(rule.name) || (fallback ? '兜底策略' : '策略 ' + (index + 1));
     requireValue(name.length <= 60,'策略名称须在 60 字以内。');
     const saved = normalizeNurtureRule({...rule,event},categoryId,book,context,tenantSeatIds,
-      strategyConditionFields(event,context,categoryId,previousMethod,previousTargetId),requireDirectTarget);
+      strategyConditionFields(event,context,categoryId),requireDirectTarget,priorConditions);
     const action = saved.actions.find(action => action !== '继续');
     requireValue(action,'请选择策略「' + name + '」的处理动作。');
     requireValue(event === '接入后' || !saved.actions.includes('不经培育直接下发'),'后续策略请使用「进入下发判断」。');
@@ -1143,14 +1142,14 @@
     return {...saved,id:rule.id,name,fallback,children};
   }
 
-  function validateStrategyDraft(state,context,book,categoryId,rule,{previousMethod,previousTargetId,legacy = false} = {}) {
+  function validateStrategyDraft(state,context,book,categoryId,rule,{legacy = false} = {}) {
     try {
       const actual = manager(context);
       requireValue(actual && state?.tenant === actual.scope.id,'当前没有配置该租户培育策略的权限。');
       const seats = nurtureSeatIds(state);
       if (legacy) return {value:normalizeNurtureRule(canonicalNurtureRule(rule),categoryId,book,actual,seats,undefined,true)};
       if (!rule.fallback) requireValue(text(rule.name),'请填写策略名称。');
-      return {value:normalizeStrategyRule(rule,0,rule.event,categoryId,book,actual,seats,previousMethod,previousTargetId,true)};
+      return {value:normalizeStrategyRule(rule,0,rule.event,categoryId,book,actual,seats,true)};
     } catch (error) {
       return {error:error.message};
     }
@@ -1166,7 +1165,11 @@
     }
 
     const ids = new Set();
-    function normalizeGroup(rules,event,groupLabel,parent) {
+    const priorRules = new Map();
+    const prior = book.nurtureTemplates.findLast(row=>row.id===draft.id && row.strategyTree &&
+      configurationStatus(row)!=='draft' && !row.deletedAt);
+    if (prior) visitStrategies(prior.rules,rule=>priorRules.set(rule.id,rule));
+    function normalizeGroup(rules,event,groupLabel) {
       const fallbackIndex = rules.findIndex(rule => rule?.fallback === true);
       requireValue(fallbackIndex === -1 || fallbackIndex === rules.length - 1,
         groupLabel + '最多可添加一个兜底策略，并放在末尾。');
@@ -1175,30 +1178,32 @@
         requireValue(typeof id === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(id) && !ids.has(id),
           '请核对重复或无效的策略标识。');
         ids.add(id);
-        const previousMethod = parent?.actions.find(action => action !== '继续');
-        const previousId = outboundFields[previousMethod]?.id;
         const saved = normalizeStrategyRule(rule,index,event,draft.categoryId,book,context,tenantSeatIds,
-          previousMethod,previousId ? parent[previousId] : undefined,requireDirectTarget);
+          requireDirectTarget,event===roundCompleteEvent ? priorRules.get(id)?.conditions : undefined);
         const {name,children} = saved;
         return {...saved,
-          children:children.length ? normalizeGroup(children,roundCompleteEvent,'「' + name + '」的后续策略',saved) : []};
+          children:children.length ? normalizeGroup(children,roundCompleteEvent,'「' + name + '」的后续策略') : []};
       });
     }
     return normalizeGroup(draft.rules,'接入后','接入策略');
   }
 
+  function configuredFollowupDefinitions(context,categoryId) {
+    const {types,model,source} = categoryDirectory(context);
+    if (!types.some(type=>type.value===categoryId && type.row) || !model?.fields) return [];
+    try {
+      const rows = model.fields(categoryId,source);
+      return Array.isArray(rows) ? rows.filter(row=>row && row.enabled!==false && row.usage!=='IMPORT') : [];
+    } catch (_) { return []; }
+  }
+
   function deliveryRuleFieldsFor(context,categoryId) {
     if (!context) return deliveryConditionFields;
     const system = deliveryConditionFields.find(field=>field.key==='round.callStatus');
-    const {types,model,source} = categoryDirectory(context);
-    if (!types.some(type=>type.value===categoryId && type.row) || !model?.fields) return [system];
-    let rows;
-    try { rows = model.fields(categoryId,source); } catch (_) { return [system]; }
-    if (!Array.isArray(rows)) return [system];
-    const choices = rows.flatMap(row=>{
+    const choices = configuredFollowupDefinitions(context,categoryId).flatMap(row=>{
       const id = text(row?.id), label = text(row?.label);
       const type = Object.hasOwn(importTypes,row?.type) ? importTypes[row.type] : '';
-      if (!id || !label || !type || row.enabled===false || row.usage==='IMPORT') return [];
+      if (!id || !label || !type) return [];
       const nativeKey = window.DReview21DccFollowupFields?.fieldKey?.(row);
       const semantic = nativeKey || (row.businessKey==='leadStatus' ? 'leadStatus' : '');
       const followupKey = nativeKey || 'field:'+id;
@@ -1212,6 +1217,7 @@
   }
 
   const aiDeliveryTagKey = 'round.aiTags';
+  const aiCentralTagKey = 'round.aiCentralTags';
   const aiDeliveryStatusKey = 'round.aiCallStatus';
   const aiDurationKey = 'round.aiDurationSeconds';
   const aiDurationOperators = Object.freeze([
@@ -1220,13 +1226,16 @@
   ]);
   function aiDeliveryOptions(context,categoryId) {
     return window.DSkynetOutboundTargets?.aiDeliveryOptions?.(context,categoryId) ||
-      {status:'unavailable',tags:[],statuses:[]};
+      {status:'unavailable',reason:'中台标签暂不可读取，请稍后重试。',tags:[],centralTags:[],statuses:[]};
   }
-  function aiDeliveryRuleFieldsFor(context,categoryId) {
-    const {tags,statuses} = aiDeliveryOptions(context,categoryId);
-    return [{key:aiDeliveryTagKey,label:'AI 标签名称',options:tags,customCondition:true},
+  function aiDeliveryConditionFields({centralTags = [],statuses,reason}) {
+    return [{key:aiCentralTagKey,label:'中台标签',options:centralTags,customCondition:true,
+      emptyHint:reason || '当前租户类型和二级分类暂无可选中台标签，请在「AI 标签配置」核对。'},
       {key:aiDeliveryStatusKey,label:'AI 通话状态',options:statuses,taskCondition:true},
       {key:aiDurationKey,label:'通话时长（秒）',type:'number'}];
+  }
+  function aiDeliveryRuleFieldsFor(context,categoryId) {
+    return aiDeliveryConditionFields(aiDeliveryOptions(context,categoryId));
   }
   function durationSeconds(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -1242,14 +1251,33 @@
     if(operator==='atMost')return value<=threshold;
     return operator==='equal' ? value===threshold : null;
   }
+  function snapshotCentralTagAliases(tags) {
+    const aliases = new Map();
+    for (const tag of tags) {
+      const supplierId = text(tag.supplierId);
+      if (!supplierId) continue;
+      const value = tag.centralTagId || null;
+      for (const token of [tag.value,...(tag.aliases || [])]) {
+        const alias = text(token);
+        if (!alias) continue;
+        const key = JSON.stringify([supplierId,alias]);
+        if (!aliases.has(key)) aliases.set(key,{supplierId,alias,value});
+        else if (aliases.get(key)?.value !== value) aliases.set(key,null);
+      }
+    }
+    return [...aliases.values()].filter(Boolean);
+  }
   function normalizeAiDeliveryRule(rule,name,context,categoryId) {
     requireValue(Array.isArray(rule?.conditions) && rule.conditions.length > 0,'请为'+name+'添加至少一个条件。');
     const {logic='and'}=rule;
     requireValue(['and','or','not'].includes(logic),'请选择下发规则的条件关系。');
-    const fields=aiDeliveryRuleFieldsFor(context,categoryId),seen=new Set();
+    const options = aiDeliveryOptions(context,categoryId);
+    const fields = aiDeliveryConditionFields(options);
+    const legacyTagField = {key:aiDeliveryTagKey,label:'供应商标签',options:options.tags};
+    const seen = new Set();
     let supplierId='';
     const conditions=rule.conditions.map(condition=>{
-      const field=fields.find(item=>item.key===condition?.field);
+      const field=condition?.field===aiDeliveryTagKey ? legacyTagField : fields.find(item=>item.key===condition?.field);
       const key=field?.key;
       const identity=key===aiDurationKey ? key+':'+condition.operator : key;
       requireValue(key&&!seen.has(identity),'AI 下发条件字段或时长比较方式重复，请核对。');
@@ -1263,6 +1291,11 @@
       const values=Array.isArray(condition.value)?condition.value:[condition.value];
       const selected=[...new Set(values)].map(value=>field.options.find(option=>option.value===value));
       requireValue(selected.length&&selected.every(Boolean),'请选择当前可用的'+field.label+'。');
+      if(key===aiCentralTagKey){
+        return {field:key,operator:'equal',value:selected.map(tag=>tag.value),
+          aiTagOptions:selected.map(({value,label,code})=>({value,label,code})),
+          centralTagAliases:snapshotCentralTagAliases(options.tags)};
+      }
       if(key===aiDeliveryTagKey){
         supplierId=selected[0].supplierId;
         requireValue(selected.every(tag=>tag.supplierId===supplierId),'同一条下发规则只能选择同一供应商的标签，不同供应商请分别添加规则。');
@@ -1360,6 +1393,17 @@
     ];
   }
 
+  function clearDeliveryOutputRequiredFlags(template) {
+    for (const channels of Object.values(template.fieldsByChannel ?? {})) {
+      for (const rows of Object.values(channels ?? {})) {
+        if (!Array.isArray(rows)) continue;
+        for (const row of rows) {
+          if (row && typeof row === 'object') delete row.required;
+        }
+      }
+    }
+  }
+
   function normalizeDeliveryOutput(fields,context,categoryId,mapping) {
     requireValue(fields && typeof fields==='object' && !Array.isArray(fields) &&
       Object.keys(fields).every(key=>deliveryTypes.some(type=>type.value===key)), '下发字段配置无效。');
@@ -1375,11 +1419,10 @@
           const field = definitions.find(item=>item.id===row?.fieldId);
           requireValue(field && !targets.has(field.target),'请选择有效且不重复的下发字段，线索编号和门店不可覆盖。');
           targets.add(field.target);
-          requireValue(row.required===undefined || typeof row.required==='boolean','下发字段的必填标识无效。');
           requireValue(row.fixedValue===undefined || typeof row.fixedValue==='string','指定下发值须为文本。');
           const fixedValue = text(row.fixedValue);
           requireValue(fixedValue.length<=500,'指定下发值最多 500 字。');
-          const item = {fieldId:field.id,key:field.key,label:field.label,target:field.target,required:row.required===true};
+          const item = {fieldId:field.id,key:field.key,label:field.label,target:field.target};
           if (fixedValue) return {...item,fixedValue};
           if (channel==='manual') return {...item,followupKey:field.followupKey};
           const source = aiSources.find(option=>option.value===row.sourceId);
@@ -1640,6 +1683,7 @@
       candidate.status = configurationStatus(prior) === 'draft' ? 'draft' : candidate.enabled ? 'enabled' : 'disabled';
       candidate.enabled = candidate.status === 'enabled';
       if (review) candidate.requiresReview = true;
+      if (kind === 'deliveryTemplates') clearDeliveryOutputRequiredFlags(candidate);
       if (kind === 'nurtureTemplates') {
         const usedIds = new Set();
         for (const template of book.nurtureTemplates) visitStrategies(template.rules,node => usedIds.add(node.id));
@@ -1691,6 +1735,7 @@
           if (Object.hasOwn(draft,key)) saved[key] = copy(draft[key]);
           else if (prior && Object.hasOwn(prior,key)) saved[key] = copy(prior[key]);
         }
+        if (kind === 'deliveryTemplates') clearDeliveryOutputRequiredFlags(saved);
         if (prior) prior.isCurrent = false;
         book[kind].push(saved);
         state.skynetConfig = book;
@@ -1817,12 +1862,12 @@
     roundCompleteEvent,legacyRoundEvents,intakeFirstRules,nurtureTemplateForEditing,nurtureTreeDraft,nurtureStrategyActions,nurtureFallbackActions,
     entryFallbackActions,
     hasLegacyFallback,normalizeFallbackDraft,validateStrategyDraft,
-    nurtureConditionFields,strategyConditionFields,strategyConditionProfile,previousCallTagField,unlimitedStrategyField,preRatingField,preRatingOperators,preRatingStatus,
+    nurtureConditionFields,strategyConditionFields,legacyStrategyRoundFields,previousCallTagField,unlimitedStrategyField,preRatingField,preRatingOperators,preRatingStatus,
     coldRules,coldRule,coldCallbackOption,coldCallbackSelected,outboundFields,directDeliveryFieldOptions,
     cleaningRoutes,sameNumberBases,sameNumberActions,manualAssignmentStrategies,manualAssignmentFilters,
     defaultRequiredFields,intakeFields,intakeFieldProfile,ruleForEditing,ruleForFlowEditing,
     historySources,historyLookupFields,defaultExternalQuery,
-    deliveryActions,deliveryTypes,deliveryConditionFields,deliveryRuleFieldsFor,aiDeliveryRuleFieldsFor,aiDeliveryOptions,aiDeliveryTagKey,aiDeliveryStatusKey,aiDurationKey,aiDurationOperators,durationSeconds,matchAiDeliveryDuration,deliveryModes,legacyDeliveryModes,defaultDeliveryCriteria,validateDeliveryRule,
+    deliveryActions,deliveryTypes,deliveryConditionFields,deliveryRuleFieldsFor,aiDeliveryRuleFieldsFor,aiDeliveryOptions,aiDeliveryTagKey,aiCentralTagKey,aiDeliveryStatusKey,aiDurationKey,aiDurationOperators,durationSeconds,matchAiDeliveryDuration,deliveryModes,legacyDeliveryModes,defaultDeliveryCriteria,validateDeliveryRule,
     deliveryHandling,isDeliveryTemplateConfigured,deliveryTargetOptions,resolveDeliveryTarget,defaultDeliveryMapping,
     deliveryOutputFieldsFor,aiDeliveryOutputSources,
     mappingFields:intakeFields,matches,matchRule

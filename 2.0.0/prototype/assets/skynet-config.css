@@ -535,6 +535,27 @@
   background: #fff;
 }
 .skynet-config .sc-field :is(input,select):disabled { color: #64748b; background: #f1f5f9; }
+
+.skynet-config [data-config-strategy-popup] .sc-grid { max-width: none; }
+.skynet-config [data-config-strategy-popup] .sc-field :is(input,select) {
+  box-sizing: border-box;
+}
+.skynet-config [data-config-strategy-popup] .sc-field select {
+  appearance: none;
+  padding-inline-end: 26px;
+  background-image: linear-gradient(45deg,transparent 50%,#425570 50%),
+    linear-gradient(135deg,#425570 50%,transparent 50%);
+  background-position: right 13px center, right 8px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+@media (forced-colors: active) {
+  .skynet-config [data-config-strategy-popup] .sc-field select {
+    appearance: auto;
+    background-image: none;
+  }
+}
+
 .skynet-config .sc-delivery-behavior .sc-grid {
   grid-template-columns: repeat(2,minmax(0,1fr));
   margin-top: 10px;
@@ -870,4 +891,4 @@
 .skynet-config [data-config-delivery-mode][hidden] { display:none; }
 .skynet-config .sc-output-fields { border-top:1px solid #e1e9f2; margin-top:12px; }
 .skynet-config .sc-output-row { border:1px solid #e1e9f2; background:#f8fafc; border-radius:8px; padding:10px; margin-top:8px; }
-.skynet-config .sc-output-row-tools { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px; }
+.skynet-config .sc-output-row-tools { display:flex; justify-content:flex-end; margin-top:8px; }

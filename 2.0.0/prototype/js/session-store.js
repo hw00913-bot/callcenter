@@ -5,6 +5,8 @@
   const copy = value => JSON.parse(JSON.stringify(value));
   function create(seed, navigation, persistent, transient) {
     let accountId = '', scopeId = '', listeners = [], pageAvailability=null,seatResolver=null;
+    const emptyPositions = {version:1,accounts:{}};
+    let tabPositions;
     const page = id => navigation.pages.find(row => row.id === id);
     const actor = () => seed.accounts.find(row => row.id === accountId && row.enabled);
     function read(storage, key, fallback) {
@@ -16,7 +18,7 @@
     }
     function write(storage, key, value) {
       try { storage.setItem(PREFIX+key, JSON.stringify(value)); }
-      catch (_) { throw new Error('保存失败，操作未生效。请检查浏览器存储空间及权限后重试。'); }
+      catch (_) { throw new Error('登录状态无法保存，请检查浏览器会话存储后重试。'); }
     }
     function managesTenants(a=actor()){return !!a&&seed.managedTenantAccounts?.[a.id]===true&&a.platform?.role==='super';}
     function productionAccount(a){return !!a&&!a.legacyDemonstration&&!(seed.legacyDemonstrationIds||[]).includes(a.id)&&!(seed.syntheticLegacy?.accounts||[]).some(x=>x.id===a.id)&&(managesTenants(a)||(a.memberships||[]).some(m=>['admin','operator','seat'].includes(m.role)));}
@@ -141,10 +143,35 @@
     }
     function needsTenant(id){const c=context(),p=page(id);return managesTenants()&&!!c&&!c.scope.tenant&&!!p&&((p.module==='ai'&&id!=='PAGE-2112')||(p.module==='cloud'&&['PAGE-2202','PAGE-2203','PAGE-2205','PAGE-2208','PAGE-2209','PAGE-2225'].includes(id)));}
 
+    function readPositions(storage,key,fallback) {
+      try {
+        const data=read(storage,key,fallback);
+        return data?.version===1 && data.accounts && typeof data.accounts==='object' && !Array.isArray(data.accounts) ? data : null;
+      } catch (_) { return null; }
+    }
+    function tabPositionRecord() {
+      if (tabPositions===undefined) tabPositions=readPositions(transient,'positions-tab',null);
+      return tabPositions;
+    }
     function preferences() {
-      const data=read(persistent,'positions',{version:1,accounts:{}});
-      if(data.version!==1 || !data.accounts || typeof data.accounts!=='object' || Array.isArray(data.accounts)) throw new Error('工作位置记录格式异常，原记录已保留。');
-      return data;
+      return copy(tabPositionRecord() || readPositions(persistent,'positions',emptyPositions) || emptyPositions);
+    }
+    function updatePreferences(change) {
+      const tab=tabPositionRecord();
+      const saved=readPositions(persistent,'positions',emptyPositions);
+      const next=copy(tab || saved || emptyPositions);
+      change(next);
+      if (saved) {
+        try {
+          // Apply only the current change to the latest durable record from all tabs.
+          if (tab) change(saved);
+          persistent.setItem(PREFIX+'positions',JSON.stringify(tab ? saved : next));
+          if (!tab) return;
+        } catch (_) { /* Navigation can continue with this tab's preferences. */ }
+      }
+      tabPositions=next;
+      try { transient.setItem(PREFIX+'positions-tab',JSON.stringify(next)); }
+      catch (_) { /* The in-memory copy still serves the current page. */ }
     }
     function storedPosition(id) {
       const c=context();if(!c)return null;const account=preferences().accounts[accountId]||{};const key=isGlobalManagementPage(id,c)?'global:'+authorityScopeId(c):scopeId;return (account.positions||{})[key]||null;
@@ -182,10 +209,18 @@
     function selectScope(id) {
       id=resolveScope(id);if(!id)throw new Error('你当前没有该租户的访问权限。');
       const enteringLogin=!scopeId;
-      const pref=preferences(); const entry=pref.accounts[accountId]||{positions:{}};
-      entry.lastScope=id;const selected=scopes().find(s=>s.id===id);if(selected?.tenant){entry.lastTenant=id;entry.brandTenants={...(entry.brandTenants||{}),[selected.tenant.brandId||'']:id};}pref.accounts[accountId]=entry;
-      // Preference write succeeds before committing the scope transition.
-      write(persistent,'positions',pref); persistSession(accountId,id); emit();
+      const selected=scopes().find(s=>s.id===id);
+      persistSession(accountId,id);
+      updatePreferences(pref=>{
+        const entry=pref.accounts[accountId]||{positions:{}};
+        entry.lastScope=id;
+        if(selected?.tenant){
+          entry.lastTenant=id;
+          entry.brandTenants={...(entry.brandTenants||{}),[selected.tenant.brandId||'']:id};
+        }
+        pref.accounts[accountId]=entry;
+      });
+      emit();
       return enteringLogin?loginLanding():landing();
     }
     function login(id) {
@@ -253,21 +288,22 @@
     }
     function remember(id, filters, menuArea) {
       if(!allowed(id))throw new Error('该页面当前不可访问。');
-      const data=preferences(), entry=data.accounts[accountId]||{positions:{}};
-      const positions=entry.positions||{};
-      const prior=positions[scopeId]||{}, pageFilters=prior.pageFilters||{}, areaPages=prior.areaPages||{};
-      const navigationArea=menuArea || (prior.pageId===id && prior.navigationArea) || page(id).area;
-      areaPages[navigationArea]=id;
       const updatedAt=new Date().toISOString();
-      if(isGlobalManagementPage(id)){
-        const key='global:'+authorityScopeId(),global=positions[key]||{},shared=global.pageFilters||{};
-        shared[id]=copy(filters||{});positions[key]={...global,pageId:id,pageFilters:shared,updatedAt};
-        positions[scopeId]={pageId:id,filters:{},pageFilters,areaPages,navigationArea,updatedAt};
-      }else{
-        pageFilters[id]=copy(filters||{});positions[scopeId]={pageId:id,filters:copy(filters||{}),pageFilters,areaPages,navigationArea,updatedAt};
-      }
-      entry.positions=positions;entry.lastScope=scopeId;data.accounts[accountId]=entry;
-      write(persistent,'positions',data);
+      updatePreferences(data=>{
+        const entry=data.accounts[accountId]||{positions:{}};
+        const positions=entry.positions||{};
+        const prior=positions[scopeId]||{}, pageFilters=prior.pageFilters||{}, areaPages=prior.areaPages||{};
+        const navigationArea=menuArea || (prior.pageId===id && prior.navigationArea) || page(id).area;
+        areaPages[navigationArea]=id;
+        if(isGlobalManagementPage(id)){
+          const key='global:'+authorityScopeId(),global=positions[key]||{},shared=global.pageFilters||{};
+          shared[id]=copy(filters||{});positions[key]={...global,pageId:id,pageFilters:shared,updatedAt};
+          positions[scopeId]={pageId:id,filters:{},pageFilters,areaPages,navigationArea,updatedAt};
+        }else{
+          pageFilters[id]=copy(filters||{});positions[scopeId]={pageId:id,filters:copy(filters||{}),pageFilters,areaPages,navigationArea,updatedAt};
+        }
+        entry.positions=positions;entry.lastScope=scopeId;data.accounts[accountId]=entry;
+      });
     }
     function filters(id) {
       const saved=storedPosition(id);return allowed(id)&&saved&&saved.pageFilters&&saved.pageFilters[id]?copy(saved.pageFilters[id]):{};

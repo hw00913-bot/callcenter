@@ -311,6 +311,7 @@
     const kind = 'deliveryTemplates';
     const contextLabel = trigger.dataset.flowDeliveryContext;
     const groupId = trigger.closest('[data-config-strategy-group]')?.dataset.configStrategyGroup;
+    const fromStrategyDetail = Boolean(trigger.closest('[data-config-strategy-detail]'));
     const drafts = new Map();
     let selectedId = nurture.deliveryTemplateId || '';
     const title = '配置下发模板' + (contextLabel ? ' · ' + contextLabel : '');
@@ -363,7 +364,9 @@
       modal.close();
       linkTemplate(view,kind,id);
       const group = groupId && view.body.querySelector('[data-config-strategy-group="' + CSS.escape(groupId) + '"]');
-      (group?.querySelector(':scope > [data-config-round-delivery] [data-flow-edit-delivery]') ||
+      const detailButton = fromStrategyDetail &&
+        view.body.querySelector('[data-config-strategy-detail] [data-config-round-delivery] [data-flow-edit-delivery]');
+      (detailButton || group?.querySelector(':scope > [data-config-round-delivery] [data-flow-edit-delivery]') ||
         view.body.querySelector('[data-flow-overview] [data-flow-edit-delivery]'))?.focus({preventScroll:true});
     }
 
@@ -371,7 +374,7 @@
       const selected = current(view,kind,selectedId);
       host.innerHTML = '<p class="sf-muted">本培育模板的各轮共用此下发模板。</p>' +
         templatePicker(view,kind,selected,'引用已有下发模板','新建下发模板') +
-        (selected ? editorSlot(kind,'查看或编辑下发模板') : '');
+        (selected ? editorSlot(kind,'查看或编辑下发模板',fromStrategyDetail) : '');
       const picker = host.querySelector('[data-flow-choose]');
       picker.onchange = () => {
         selectedId = picker.value;
