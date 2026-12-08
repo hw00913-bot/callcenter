@@ -805,7 +805,7 @@
     return catalog.deliveryActions.includes(rule.actions.find(value => value !== '继续'));
   }
 
-  function deliveryReferenceStatus(view) {
+  function deliveryReferenceStatus(view, direct = false) {
     const {book,draft,deliveryDraft} = view;
     const id = draft.deliveryTemplateId;
     if (!id) return {tone:'none',label:'未引用下发模板',detail:'请选择或新建下发模板。'};
@@ -817,7 +817,7 @@
     const state = configurationState(item);
     const name = item.name || '未命名下发模板';
     const version = item.version ? ' · ' + versionLabel(item.version) : '';
-    const counts = item.criteria !== undefined || item.aiCriteria !== undefined ? catalog.deliveryTypes.map(type => ({
+    const counts = !direct && (item.criteria !== undefined || item.aiCriteria !== undefined) ? catalog.deliveryTypes.map(type => ({
       type:type.label,count:(item.criteria?.[type.value]?.length || 0)+(item.aiCriteria?.[type.value]?.length || 0)
     })) : [];
     const total = counts.reduce((sum,row) => sum + row.count,0);
@@ -825,6 +825,7 @@
     if (staged) return {tone:'attention',label:'模板改动待保存',detail};
     if (state === 'draft') return {tone:'attention',label:'模板为草稿',detail};
     if (state !== 'enabled') return {tone:'attention',label:'模板已停用',detail};
+    if (direct) return {tone:'ready',label:'已引用模板',detail};
     if (!counts.length) return {tone:'attention',label:'已引用旧版模板',detail};
     if (!total) return {tone:'none',label:'已引用 · 未配置判定规则',detail};
     if (!catalog.isDeliveryTemplateConfigured(item)) return {tone:'attention',label:'下发配置不完整',detail};
@@ -944,20 +945,31 @@
       (canHaveChildren || hasChildren ? strategyGroup(view,rule.children,[...path,'children'],rule) : '') + '</details>';
   }
 
-  function roundDeliveryConfig(view, parent) {
+  function roundDeliveryConfig(view, parent, direct = false) {
     const parentName = e(parent.name || '未命名策略');
     const deliveryJump = view.inFlow ? 'data-flow-edit-delivery data-flow-delivery-context="' + parentName + '"' :
       'data-config-edit-delivery="' + parentName + '"';
-    const status = deliveryReferenceStatus(view);
+    const status = deliveryReferenceStatus(view,direct);
+    const title = direct ? '直发关联模板' : view.inFlow ? '下发判定' : '本轮完成后 · 下发判定';
+    const hint = direct ? '直发使用模板的意向下发审核设置和字段映射。' :
+      view.inFlow ? '当前培育模板的各轮共用这套规则。' : '';
     const editDelivery = view.readOnly || !view.draft.categoryId ? '' :
       '<button type="button" class="btn btn-sm" ' + deliveryJump + '>' +
-      (view.inFlow ? '配置下发规则' : '配置下发模板') + '</button>';
+      (view.inFlow && !direct ? '配置下发规则' : '配置下发模板') + '</button>';
     return '<div class="sc-delivery-config" data-config-round-delivery><div class="sc-delivery-config-info">' +
-      '<div class="sc-delivery-config-title"><h3>' + (view.inFlow ? '下发判定' : '本轮完成后 · 下发判定') +
+      '<div class="sc-delivery-config-title"><h3>' + title +
       '</h3>' + deliveryStatusMarkup(status) + '</div>' +
       '<p class="sc-note" data-config-delivery-details>' + e(status.detail) + '</p>' +
-      (view.inFlow ? '<p class="sc-note">当前培育模板的各轮共用这套规则。</p>' : '') +
+      (hint ? '<p class="sc-note">'+hint+'</p>' : '') +
       '</div>' + editDelivery + '</div>';
+  }
+
+  function fallbackDeliveryConfig(view, rule, entry) {
+    if (isDirectDeliveryRule(rule,entry)) return roundDeliveryConfig(view,rule,true);
+    if (!rule.actions.some(action=>catalog.nurtureStrategyActions.includes(action))) return '';
+    const card = roundDeliveryConfig(view,rule);
+    return view.inFlow ? '<section class="sc-workspace-next"><h3>本轮结束后</h3>' +
+      card + '</section>' : card;
   }
 
   function strategyGroup(view,rules,path,parent = null) {
@@ -992,7 +1004,8 @@
       control('添加兜底策略','strategy-add-fallback',groupPath)) : '';
     const path = [...groupPath,index];
     const body = rule ? strategyFields(view,rule,path,entry) +
-      (readOnly && rule.children.length ? strategyGroup(view,rule.children,[...path,'children'],rule) : '') : '';
+      (readOnly && rule.children.length ? strategyGroup(view,rule.children,[...path,'children'],rule) :
+        fallbackDeliveryConfig(view,rule,entry)) : '';
     return '<section class="sc-block sc-group-fallback" data-config-group-fallback="' + e(parent?.id || 'root') + '"' +
       (entry ? ' data-config-root-fallback' : '') + '><div class="sc-section-head">' +
       '<h3>' + (entry ? '一级兜底策略' : '本组兜底策略') + '</h3>' + controls + '</div>' +
@@ -1043,9 +1056,10 @@
       if (!info) return '<p class="sc-workspace-empty">从左侧添加接入策略。条件和处理方式会在这里显示。</p>';
       const {rule,name,index,path,groupPath,entry,peers,tag,trail} = info;
       const action = actionOf(rule);
-      const canHaveChildren = !rule.fallback && (catalog.nurtureStrategyActions.includes(action) || rule.children.length);
+      const canHaveChildren = catalog.nurtureStrategyActions.includes(action) || rule.children.length;
       const childPath = [...path,'children'];
-      const next = canHaveChildren ? '<section class="sc-workspace-next"><h3>本轮结束后</h3><p class="sc-note">先判断下发。未命中时，再按组内优先级判断后续培育。</p>' +
+      const next = rule.fallback ? fallbackDeliveryConfig(view,rule,entry) :
+        canHaveChildren ? '<section class="sc-workspace-next"><h3>本轮结束后</h3><p class="sc-note">先判断下发。未命中时，再按组内优先级判断后续培育。</p>' +
         roundDeliveryConfig(view,rule) + '<div class="sc-inline-tools">' +
         control(visibleChildren(rule) ? '添加同级后续策略' : '添加后续策略','strategy-add',childPath) +
         (draft.categoryId !== 'lxs' ? control('添加转冷规则','strategy-add-cold',childPath) : '') +
