@@ -63,21 +63,67 @@
     templateTypeChanged();
   }
 
-  function manualBatchColumns(columns, categoryId) {
-    const context = batchPageScope();
-    const config = parent.DSkynetConfig;
-    if (!context || !categoryId || !config?.businessType(context,categoryId)) return columns;
-    const profile = config.intakeFieldProfile(context,categoryId);
-    const keys = new Set(columns.flatMap(field=>[field.key,field.businessKey]));
-    const additional = (profile?.fields || []).filter(({key,businessKey})=>
-      !['originalKey','name','phone'].includes(key) && !keys.has(key) && !keys.has(businessKey)).map(field=>({
-      key:field.key, label:field.label, businessKey:field.businessKey || field.key, required:field.required === true,
-      type:field.type === 'datetime-local' ? 'text' : field.type,
-      ...(field.options?.length ? {options:field.options.map(option=>({
-        id:option.value,businessKey:option.value,label:option.label,enabled:true
-      }))} : {})
-    }));
-    return [...columns,...additional];
+  function manualBatchSchemaIssue(category = manualBatchSelected()) {
+    return (category?.issues || []).find(issue=>typeof issue==='string' && issue.startsWith('导入字段配置需复核：')) || '';
+  }
+
+  function manualBatchSampleValue(column, row, localTime) {
+    if (column.type === 'datetime') return localTime;
+    if (column.type === 'date') return localTime.slice(0,10);
+    if (column.type === 'select' || column.type === 'multiselect') {
+      const options = (column.options || []).filter(option=>option.enabled!==false);
+      const first = options[0];
+      if (!first) return '';
+      return options.filter(option=>[option.id,option.label,option.businessKey].includes(first.label)).length === 1 ?
+        first.label : first.id;
+    }
+    return dImportSampleValue(column,row);
+  }
+
+  function fillManualBatchSample() {
+    if (!canImportManualBatch() || templateImportMeta.context !== batchContext()) {
+      return showToast('账号或租户已变化，请重新打开手工导入','warning');
+    }
+    const category = manualBatchSelected();
+    const meta = flowLatest(category);
+    if (!meta) return showToast('请先选择二级业务分类','warning');
+    const issue = manualBatchSchemaIssue(category);
+    if (issue) return showToast(issue,'warning');
+    const input = document.getElementById('customer-import-text');
+    if (!input) return false;
+    if (dCustomerReading) return showToast('正在读取文件，请稍候','warning');
+    const file = document.getElementById('customer-import-file');
+    if (input.value.trim() && (file?.files?.length || input.value !== templateImportMeta.exampleText)) {
+      return showToast('请先清空名单，再填入示例，以免覆盖已填写内容','warning');
+    }
+    const columns = dCustomerSchema();
+    const base = window.CustomerImportSamples?.[category.categoryId] || window.CustomerImportSamples?.lead;
+    if (!columns.length || !base?.rows?.length) return showToast('当前分类暂无可用示例','warning');
+    const prefix = String(meta.prefix || category.categoryId).slice(0,50);
+    const sample = prefix + '-SAMPLE-' + String(id()).slice(-28);
+    const localTime = new Date(Date.now()+8*3600000).toISOString().slice(0,16);
+    const table = [columns.map(column=>column.label),...base.rows.map((row,index)=>columns.map(column=>
+      column.key === 'code' ? sample+'-'+String(index+1).padStart(2,'0') : manualBatchSampleValue(column,row,localTime)
+    ))];
+    try {
+      const result = DImportFiles.inspect(table,columns,{codeKey:'code'});
+      const invalid = result.rows.find(row=>row._schemaErrors.length);
+      if (invalid) throw Error(invalid._schemaErrors[0]);
+    } catch (error) {
+      return showToast('请核对当前分类的导入字段。'+error.message,'warning');
+    }
+    input.value = DImportFiles.toCsv(table);
+    templateImportMeta.exampleText = input.value;
+    if (file?.files?.length) {
+      file.value = '';
+      const filename = document.getElementById('customer-import-filename');
+      if (filename) filename.textContent = '尚未选择文件';
+    }
+    const name = document.getElementById('customer-batch-name');
+    if (name && !name.value.trim()) name.value = base.name;
+    invalidateTemplatePreview();
+    dCustomerFileError = '';
+    dCustomerReadiness();
   }
 
   function manualBatchInput() {
@@ -98,6 +144,8 @@
         JSON.stringify(latest) !== JSON.stringify(importCategoryMeta())) {
       throw Error('业务分类或导入字段已更新，请重新打开手工导入');
     }
+    const issue = manualBatchSchemaIssue(chosen);
+    if (issue) throw Error(issue);
     const context = batchPageScope();
     const config = parent.DSkynetConfig;
     const profile = config?.businessType(context,categoryId) && config.intakeFieldProfile(context,categoryId);
@@ -253,7 +301,7 @@
       <div class="layer-footer">
         <span id="customer-import-readiness" role="status" aria-live="polite" style="margin-right:auto;color:#667085"></span>
         <button type="button" class="btn" onclick="PlatformUI.closeLayer('customer-import')">取消</button>
-        <button type="button" class="btn" data-r8-import-review onclick="CustomerTasks.invalidateTemplatePreview()">返回编辑</button>
+        <button type="button" class="btn" id="customer-import-edit" data-r8-import-review onclick="CustomerTasks.invalidateTemplatePreview()">返回编辑</button>
         <button type="button" class="btn btn-primary" id="customer-import-check" data-r8-import-prepare
           aria-describedby="customer-import-readiness" onclick="CustomerTasks.previewTemplateImport()">预览校验</button>
         <button type="button" class="btn btn-primary" id="customer-import-confirm" data-r8-import-review
@@ -266,6 +314,11 @@
   }
 
   function showManualBatchSchema(meta, columns, host) {
+    const issue = manualBatchSchemaIssue();
+    if (issue && host) {
+      host.innerHTML = '<p class="field-hint" role="alert">'+esc(issue)+'</p>';
+      return;
+    }
     if (host) host.innerHTML = meta ? '<div class="r8-import-field-list">' + columns.map(field =>
       '<span>' + esc(field.label) + (field.required ? ' <em>*</em>' : '') +
       (field.key === 'leadAt' ? ' <small>YYYY-MM-DDTHH:mm</small>' : '') + '</span>').join('') + '</div>' :
@@ -275,16 +328,24 @@
   function updateManualBatchConfirm() {
     const preview = templatePreview;
     if (!preview) return;
-    const selected = document.querySelector('#customer-import-preview [data-manual-batch-rule]')?.value || '';
-    const ruleAvailable = preview.rules.some(rule => rule.id === selected && rule.version);
+    const ruleField = document.querySelector('#customer-import-preview [data-manual-batch-rule]');
+    const ruleAvailable = preview.rules.some(rule => rule.id === ruleField?.value && rule.version);
+    const checking = templateImportMeta?.unknown;
     const button = document.getElementById('customer-import-confirm');
     const status = document.getElementById('customer-import-readiness');
-    if (button) button.disabled = (!preview.good.length && !preview.errors.length) || !ruleAvailable;
-    if (status) status.textContent = ruleAvailable ? '' : preview.rules.length ? '请选择本批分配规则。' :
+    const edit = document.getElementById('customer-import-edit');
+    if (edit) edit.disabled = templateImportBusy || checking;
+    if (ruleField) ruleField.disabled = templateImportBusy || checking || !preview.rules.length;
+    if (button) {
+      button.textContent = templateImportBusy ? '处理中…' : checking ? '核对导入结果' : preview.good.length ? '确认导入' : '记录失败';
+      button.disabled = templateImportBusy || (!checking && ((!preview.good.length && !preview.errors.length) || !ruleAvailable));
+    }
+    if (status) status.textContent = checking || ruleAvailable ? '' : preview.rules.length ? '请选择本批分配规则。' :
       '当前分类暂无可用分配规则，不能提交。';
   }
 
   function previewManualBatch() {
+    if (templateImportBusy || templateImportMeta?.unknown) return;
     invalidateTemplatePreview();
     try {
       const input = manualBatchInput();
@@ -307,15 +368,64 @@
           {key:'reason',label:'未通过原因'}],input.errors.slice(0,30)) +
         (input.errors.length > 30 ? '<p class="field-hint">预览前 30 条失败行，全部失败行可在失败日志查询。</p>' : '') + '</section>' : '';
       host.innerHTML = '<section class="r8-import-review-card"><h3 class="r8-import-label">校验结果</h3><p>' +
-        esc(input.familyName) + ' / ' + esc(input.categoryName) + ' · ' + esc(input.name) + '</p><p>可导入 ' + input.good.length +
-        ' 条，未通过 ' + input.errors.length + ' 条。</p>' + ruleField +
+        esc(input.familyName) + ' / ' + esc(input.categoryName) + ' · ' + esc(input.name) + '</p><p>' + input.good.length +
+        ' 条名单已通过校验，' + input.errors.length + ' 条未通过。</p>' + ruleField +
+        '<p id="customer-import-save-status" role="status" hidden></p>' +
         '</section><div class="r8-import-preview-tables">' + good + errors + '</div>';
       host.querySelector('[data-manual-batch-rule]')?.addEventListener('change',updateManualBatchConfirm);
-      const confirm = document.getElementById('customer-import-confirm');
-      confirm.textContent = input.good.length ? '确认导入' : '记录失败';
       updateManualBatchConfirm();
       setManualBatchStep(true);
     } catch (error) { showToast(error.message, 'warning'); }
+  }
+
+  function commitImportBatchResult(batch, verifyOnly = false) {
+    if (!guardLegacyBatch(batch, !batch?.ruleDriven) || !canImportCustomers() || !batch?.id ||
+        batch.tenantId !== ctx().tenantId || batch.enterpriseId !== ctx().enterpriseId ||
+        !AppState.authorizeObject('customer.import',batch)) {
+      return {status:'failed', reason:'当前租户或账号没有保存此批次的权限。'};
+    }
+    if (batch.manualBatch === true && (!batch.assignmentRuleId || !batch.assignmentRuleVersion)) {
+      return {status:'failed', reason:'请重新确认本批分配规则。'};
+    }
+
+    let wrote = false;
+    try {
+      const snapshot = JSON.stringify(batch);
+      const raw = localStorage.getItem(key);
+      const current = JSON.parse(raw || '[]');
+      if (!Array.isArray(current)) throw Error('Invalid customer journal');
+      const existing = current.find(row => row.id === batch.id);
+      if (existing) {
+        if (JSON.stringify(existing) !== snapshot) {
+          return {status:'failed', reason:'本次批次编号已被占用，请在导入批次列表核对。'};
+        }
+        batches = current;
+        return {status:'saved'};
+      }
+      if (verifyOnly) return {status:'missing'};
+      if (localStorage.getItem(key) !== raw) {
+        return {status:'failed', reason:'其他窗口已更新导入批次，请再次确认导入。'};
+      }
+      const next = [structuredClone(batch), ...current];
+      const nextBytes = JSON.stringify(next);
+      localStorage.setItem(key,nextBytes);
+      wrote = true;
+      if (localStorage.getItem(key) === nextBytes) {
+        batches = next;
+        return {status:'saved'};
+      }
+    } catch (error) {
+      if (!wrote && !verifyOnly) {
+        if (['QuotaExceededError','NS_ERROR_DOM_QUOTA_REACHED'].includes(error.name)) {
+          return {status:'failed', quota:true, reason:'浏览器本地存储空间不足，无法保存批次。'};
+        }
+        if (error.name === 'SecurityError' || error.name === 'NotAllowedError') {
+          return {status:'failed', reason:'浏览器拒绝访问本地存储，无法保存批次。'};
+        }
+        return {status:'failed', reason:'导入批次存储暂不可用，请检查后重试。'};
+      }
+    }
+    return {status:'unknown', reason:'暂时无法核对批次是否已保存，请点击「核对导入结果」。'};
   }
 
   async function confirmManualBatch() {
@@ -326,8 +436,28 @@
     const {rules,...preview} = savedPreview;
     const metadata = templateImportMeta;
     const hadSelection = document.querySelector('#customer-import-preview [data-manual-batch-rule]')?.value || '';
+    const saveStatus = document.getElementById('customer-import-save-status');
+    let savedCount = 0;
     templateImportBusy = true;
+    updateManualBatchConfirm();
     try {
+      if (metadata.unknown) {
+        if (!canImportManualBatch() || metadata.context !== batchContext()) {
+          throw Error('当前账号或租户无法核对这次导入。');
+        }
+        const batch = metadata.pendingBatch.batch;
+        const result = commitImportBatchResult(batch,true);
+        if (result.status === 'saved') {
+          savedCount = batch.rows.length;
+          finishManualBatch(batch,preview,scope);
+          return;
+        }
+        if (result.status === 'missing') {
+          metadata.unknown = false;
+          throw Error('未查到已保存的批次，请再次确认导入。名单已保留。');
+        }
+        throw Error(result.reason);
+      }
       if (!rules.length) throw Error('当前分类暂无可用分配规则，不能提交。');
       const previousRule = rules.find(rule => rule.id === hadSelection && rule.version);
       if (!previousRule) throw Error('请先选择本批分配规则。');
@@ -353,51 +483,86 @@
       const ruleVersion = currentRule.version;
       templateImportBusy = true;
       const {tenantId, enterpriseId, accountId} = ctx();
-      const batch = {id: templateImportMeta.requestId, name: input.name, source: 'manual', manualBatch: true, ruleDriven: true,
-        businessType: input.categoryId, businessTypeLabel: input.categoryName, codeLabel: input.codeLabel,
-        brandId: scope.scope.tenant.brandId, tenantId, enterpriseId, createdBy: accountId,
-        assignmentRuleId:ruleId,assignmentRuleVersion:ruleVersion,
-        createdAt: new Date().toISOString(), importFields: input.importFields, importFailureCount: input.errors.length, errors: [],
-        rows: input.good.map(row => ({...row, id: id(), businessType: input.categoryId, ownerId: '', method: '',
-          followup: '待联系', calls: [], history: []}))};
-      const recordFailure = (suffix,details) => parent.DBatchFailureLog?.record(scope,'import',{
-        key:'manual-import/'+batch.id+'/'+suffix,requestId:batch.id,...details
-      });
-      function recordInvalidRows(batchId) {
-        for (const error of input.errors) {
-          const saved = recordFailure('row/'+error.line,{
-            batchId,reason:error.reason,leadCode:error.leadCode,phone:error.phone,rowNumber:error.line
-          });
-          if (!saved?.ok) return saved?.error || '导入失败日志暂未保存。';
-        }
-        return '';
+      const pending = metadata.pendingBatch;
+      if (pending?.preview !== savedPreview || pending.batch.assignmentRuleId !== ruleId ||
+          pending.batch.assignmentRuleVersion !== ruleVersion) {
+        const batch = {id:metadata.requestId, name: input.name, source: 'manual', manualBatch: true, ruleDriven: true,
+          businessType: input.categoryId, businessTypeLabel: input.categoryName, codeLabel: input.codeLabel,
+          brandId: scope.scope.tenant.brandId, tenantId, enterpriseId, createdBy: accountId,
+          assignmentRuleId:ruleId,assignmentRuleVersion:ruleVersion,
+          createdAt: new Date().toISOString(), importFields: input.importFields, importFailureCount: input.errors.length, errors: [],
+          rows: input.good.map(row => ({...row, id: id(), businessType: input.categoryId, ownerId: '', method: '',
+            followup: '待联系', calls: [], history: []}))};
+        metadata.pendingBatch = {batch,preview:savedPreview};
       }
-      const logError = recordInvalidRows();
-      if (logError) throw Error(logError + '填写内容已保留。');
-      if (batch.rows.length && !commitImportBatch(batch)) {
-        const reason = '导入未保存，填写内容已保留，请检查后重试';
-        const saved = recordFailure('save/'+crypto.randomUUID(),{reason});
-        throw Error(saved?.ok ? reason : reason + '。失败流水暂未保存。');
-      }
+      const {batch} = metadata.pendingBatch;
+      const logError = recordManualImportErrors(batch,input,scope);
+      if (logError) throw Error('导入失败。' + logError + ' 名单已保留。');
       if (batch.rows.length) {
-        const linkError = recordInvalidRows(batch.id);
-        if (linkError) showToast('名单已导入，失败日志的批次关联暂未保存。','warning');
-        Promise.resolve().then(()=>parent.DReview21InlineIntake?.routeManualBatch?.(batch,ruleId,window)).then(result=>{
-          if (!batchPageScope()) return;
-          if (result?.error || result?.failed) showToast(result.error || '部分名单分配失败，请查看失败日志。','warning');
-          else if (result?.pending) showToast('部分名单进入待处理，请在导入批次核对去向。','warning');
-          else if (result?.routed) showToast('已按规则办理 '+result.routed+' 条名单。','success');
-          if (RouteRuntime.refreshCurrent) RouteRuntime.refreshCurrent();
-        }).catch(()=>{ if (batchPageScope()) showToast('名单已导入，分配结果暂不可读取。','warning'); });
+        let result = commitImportBatchResult(batch);
+        if (result.quota && review.reclaimStorage?.(state)) result = commitImportBatchResult(batch);
+        if (result.status === 'unknown') {
+          metadata.unknown = true;
+          throw Error(result.reason);
+        }
+        if (result.status === 'failed') {
+          const logged = parent.DBatchFailureLog?.record(scope,'import',{
+            key:'manual-import/'+batch.id+'/save',requestId:batch.id,reason:result.reason
+          });
+          throw Error('导入失败。' + result.reason + ' 名单已保留。' + (logged?.ok ? '' : ' 失败日志也未保存。'));
+        }
+        savedCount = batch.rows.length;
       }
-      templatePreview = null;
-      templateImport = false;
-      ui.closeLayer('customer-import');
-      FourNodeWorkspace.resetBatches();
-      showToast(batch.rows.length ? '已导入 ' + batch.rows.length + ' 条客户名单' :
-        '已记录 ' + input.errors.length + ' 条导入失败', 'success');
-    } catch (error) { showToast(error.message, 'warning'); }
-    finally { if (templateImportMeta === metadata) templateImportBusy = false; }
+      finishManualBatch(batch,input,scope);
+    } catch (error) {
+      const message = savedCount ? '已保存 '+savedCount+' 条名单，批次列表暂未刷新。' : error.message;
+      if (saveStatus) {
+        saveStatus.textContent = message;
+        saveStatus.hidden = false;
+      }
+      showToast(message, 'warning');
+    } finally {
+      if (templateImportMeta === metadata) {
+        templateImportBusy = false;
+        updateManualBatchConfirm();
+      }
+    }
+  }
+
+  function recordManualImportErrors(batch,input,scope,batchId) {
+    for (const error of input.errors) {
+      const saved = parent.DBatchFailureLog?.record(scope,'import',{
+        key:'manual-import/'+batch.id+'/row/'+error.line,requestId:batch.id,batchId,
+        reason:error.reason,leadCode:error.leadCode,phone:error.phone,rowNumber:error.line
+      });
+      if (!saved?.ok) return saved?.error || '导入失败日志暂未保存。';
+    }
+    return '';
+  }
+
+  function finishManualBatch(batch,input,scope) {
+    const count = batch.rows.length;
+    if (count) processManualBatch(batch,input,scope);
+    templatePreview = null;
+    templateImport = false;
+    ui.closeLayer('customer-import');
+    FourNodeWorkspace.resetBatches();
+    showToast(count ? '已导入 '+count+' 条客户名单' : '已记录 '+input.errors.length+' 条导入失败','success');
+  }
+
+  function processManualBatch(batch,input,scope) {
+    Promise.resolve().then(()=>{
+      if (recordManualImportErrors(batch,input,scope,batch.id)) {
+        showToast('名单已导入，失败日志的批次关联暂未保存。','warning');
+      }
+      return parent.DReview21InlineIntake.routeManualBatch(batch,batch.assignmentRuleId,window);
+    }).then(result=>{
+      if (!batchPageScope()) return;
+      if (result.error || result.failed) showToast('名单已导入。'+(result.error || '部分名单分配失败，请查看失败日志。'),'warning');
+      else if (result.pending) showToast('部分名单进入待处理，请在导入批次核对去向。','warning');
+      else if (result.routed) showToast('已按规则办理 '+result.routed+' 条名单。','success');
+      if (RouteRuntime.refreshCurrent) RouteRuntime.refreshCurrent();
+    }).catch(()=>{ if (batchPageScope()) showToast('名单已导入，分配结果暂不可读取。','warning'); });
   }
 
   function visibleBatchImportErrors(batch) {
@@ -883,17 +1048,18 @@
   }
 
   const cloud = window.DNativeModules.cloud;
-  const manualFunctions = [batchPageScope, canImportManualBatch, legacyBatchCanAssign, manualBatchCategories, manualBatchSelected, manualBatchFamilyChanged, manualBatchColumns, manualBatchInput,
+  const manualFunctions = [batchPageScope, canImportManualBatch, legacyBatchCanAssign, manualBatchCategories, manualBatchSelected, manualBatchFamilyChanged,
+    manualBatchSchemaIssue, manualBatchSampleValue, fillManualBatchSample, manualBatchInput,
     fitManualBatchDrawer, setManualBatchStep, openManualImport, showManualBatchSchema, updateManualBatchConfirm,
-    previewManualBatch, confirmManualBatch,
+    previewManualBatch, commitImportBatchResult, confirmManualBatch, recordManualImportErrors, finishManualBatch, processManualBatch,
     isCustomerBatch, manualBatches, visibleBatchImportErrors, renderManualBatch, manualBatchResults, manualBatchReceiptButton,
     quotaDay, batchSeat, batchQuotaRecord, manualBatchSeatUsage,
     planBatchQuota, batchQuotaReason, recordBatchQuotaCall].map(fn => fn.toString()).join('\n');
   cloud.html = cloud.html
     .replace('  function openUnifiedImport(){', manualFunctions + '\n  function openUnifiedImport(){')
     .replace(/manager\(\)&&b\.errors\?\.length\?[^\n]+/,part=>part.replace(/b\.errors\??/g,'visibleBatchImportErrors(b)'))
-    .replace('  function commitImportBatch(batch) {', `  function commitImportBatch(batch) {
-    if(batch?.manualBatch===true && (!batch.assignmentRuleId || !batch.assignmentRuleVersion))return false;`)
+    .replace(/  function commitImportBatch\(batch\) \{[\s\S]*?\n  \}/,
+      "  function commitImportBatch(batch) { return commitImportBatchResult(batch).status === 'saved'; }")
     .replace('return manager()?scoped:scoped.filter(b=>b.rows.some(owned));}',
       'return manager()?scoped:scoped.filter(b=>rows(b).length);}')
     .replace('  function rows(b){return manager()?b.rows:b.rows.filter(owned);}', `  function rows(b){
@@ -904,20 +1070,20 @@
     }
     return b.rows.filter(owned);
   }`)
-    .replace("return [...base,{key:'code',label:meta?.codeLabel||'业务编码',type:'text',required:true},...fs.filter(f=>!['name','phone','note'].includes(f.key))];}",
-      "const columns=[...base,{key:'code',label:meta?.codeLabel||'业务编码',type:'text',required:true},...fs.filter(f=>!['name','phone','note'].includes(f.key))];return templateImportMeta?.manualBatch?manualBatchColumns(columns,document.getElementById('customer-import-business-type')?.value):columns;}")
+    .replace('function templateImportColumns(){', 'function templateImportColumns(){if(templateImportMeta?.manualBatch&&manualBatchSchemaIssue())return [];')
     .replace("host=document.getElementById('customer-import-schema');if(host)host.innerHTML='<table",
       "host=document.getElementById('customer-import-schema');if(templateImportMeta?.manualBatch){showManualBatchSchema(meta,columns,host);return;}if(host)host.innerHTML='<table")
     .replace('function importCategoryMeta(){', 'function importCategoryMeta(){if(templateImportMeta?.manualBatch)return flowLatest(manualBatchSelected());')
     .replace("if(!dCustomerSchema().length)return '请先选择业务类型';",
-      "if(templateImportMeta?.manualBatch&&!document.getElementById('customer-import-primary-type')?.value)return '请先选择一级业务分类';if(!dCustomerSchema().length)return templateImportMeta?.manualBatch?'请选择该一级下的二级业务分类':'请先选择业务类型';")
+      "if(templateImportMeta?.manualBatch&&!document.getElementById('customer-import-primary-type')?.value)return '请先选择一级业务分类';if(!dCustomerSchema().length)return templateImportMeta?.manualBatch?(manualBatchSchemaIssue()||'请选择该一级下的二级业务分类'):'请先选择业务类型';")
     .replace('function templateTypeChanged(){invalidateTemplatePreview();', 'function templateTypeChanged(){invalidateTemplatePreview();dCustomerReadiness();')
     .replace('templatePreview=null;importRevision++;const host=', 'templatePreview=null;if(templateImportMeta?.manualBatch)setManualBatchStep(false);importRevision++;const host=')
     .replace('function dCustomerReadiness(){', 'function dCustomerReadiness(){if(templateImportMeta?.manualBatch&&templatePreview){updateManualBatchConfirm();return;}')
     .replace('function dConfigureImportMapping(){', 'function dConfigureImportMapping(){if(templateImportMeta?.manualBatch)return false;')
     .replace('function previewTemplateImport(){if(templateImportBusy', 'function previewTemplateImport(){if(templateImportMeta?.manualBatch)return previewManualBatch();if(templateImportBusy')
     .replace('function confirmTemplateImport(){if(!templatePreview', 'function confirmTemplateImport(){if(templateImportMeta?.manualBatch)return confirmManualBatch();if(!templatePreview')
-    .replace('function dImportSampleValue(column,row){', "function dImportSampleValue(column,row){\n    if(templateImportMeta?.manualBatch&&column.key==='leadAt')return new Date(Date.now()+8*3600000).toISOString().slice(0,16);")
+    .replace('function fillTemplateSample(){','function fillTemplateSample(){if(templateImportMeta?.manualBatch)return fillManualBatchSample();')
+    .replace('async function dCustomerDownloadTemplate(format){', "async function dCustomerDownloadTemplate(format){const issue=templateImportMeta?.manualBatch&&manualBatchSchemaIssue();if(issue){showToast(issue,'warning');return false;}")
     .replace('window.CustomerTasks={configureImportMapping:', 'window.CustomerTasks={canImportManualBatch,manualBatches,manualBatchSeatUsage,renderManualBatch,openManualBatch:openManualImport,manualBatchFamilyChanged,configureImportMapping:')
     .replace('function detail(b){\n    const rs=sortRowsForDisplay(rows(b).filter(r=>(!manager()||',
       'function detail(b){\n    const readOnlyBatch=!legacyBatchCanAssign(b);\n    const routeByRow=manualBatchResults(b);\n    const ruleResults=!!batchPageScope()&&(b.ruleDriven===true||routeByRow.size>0);\n    const rs=sortRowsForDisplay(rows(b).filter(r=>(readOnlyBatch||!manager()||')

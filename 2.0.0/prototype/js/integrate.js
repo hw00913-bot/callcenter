@@ -241,9 +241,34 @@
     }
 
     function isLatest(state) {
+        if (!stateVersions.has(state)) return false;
         try {
-            return stateVersions.has(state)&&localStorage.getItem(readPrefix+state.tenant)===stateVersions.get(state);
+            const stored = localStorage.getItem(readPrefix+state.tenant);
+            const previous = stateVersions.get(state);
+            if (stored===previous) return true;
+            const recovery = window.DReviewStorageRecovery;
+            if (!recovery || !(recovery.isPacked(stored) || recovery.isPacked(previous)) ||
+                recovery.unpack(stored)!==recovery.unpack(previous)) return false;
+            stateVersions.set(state,stored);
+            return true;
         } catch (_) { return false; }
+    }
+
+    function reclaimStorage(state) {
+        const c = context();
+        const recovery = window.DReviewStorageRecovery;
+        if (!recovery || !allowedScope(c) || state?.tenant!==scopeKey(c) || !isLatest(state)) return 0;
+        const key = readPrefix+state.tenant;
+        const stored = stateVersions.get(state);
+        try {
+            const packed = recovery.pack(stored);
+            if (!packed || recovery.unpack(packed)!==stored || identity(context())!==identity(c) ||
+                localStorage.getItem(key)!==stored) return 0;
+            localStorage.setItem(key,packed);
+            if (localStorage.getItem(key)!==packed) return 0;
+            stateVersions.set(state,packed);
+            return stored.length-packed.length;
+        } catch (_) { return 0; }
     }
 
     function saveFailure(state,fallback="本次修改未保存，请重试。") {
@@ -639,7 +664,7 @@
     });
 
     window.DReview21={openSection,
-        context, isAdmin, allowedScope, canUseWorkbench,isLatest,saveFailure,predictiveCallbackRows,
+        context, isAdmin, allowedScope, canUseWorkbench,isLatest,saveFailure,reclaimStorage,predictiveCallbackRows,
         async ensureState({reload = false} = {}) {
             const c=context(); if (!allowedScope(c)) return null;
             let frame=getCloudFrame();
