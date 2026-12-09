@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>云培育中心 v2.0.0 · 评审原型</title>
+<link rel="icon" href="base/assets/favicon.svg?v=02275854a8">
+<link rel="stylesheet" href="base/assets/css/global.css?v=a7b1e5f265"><link rel="stylesheet" href="base/assets/css/shared-forms.css?v=cd2247fa57"><link rel="stylesheet" href="base/assets/css/app.css?v=cd2cf76f68">
+<link rel="stylesheet" href="base/assets/css/cloud-ui.css?v=47e190e97d">
+<link rel="stylesheet" href="base/assets/css/login.css?v=5237af49c8">
+<link rel="stylesheet" href="assets/integrated.css?v=19e3f13948">
+<link rel="stylesheet" href="assets/schedule-management.css?v=795293ca3e">
+<link rel="stylesheet" href="assets/operations.css?v=3876508486">
+<link rel="stylesheet" href="assets/release-changes.css?v=7774bf50e6">
+<link rel="stylesheet" href="assets/foundation-dictionary.css?v=66f3f90367">
+<link rel="stylesheet" href="assets/quality-inspection-dashboard.css?v=9d98f38e12">
+<link rel="stylesheet" href="assets/quality-inspection-insights.css?v=ae3eda9492">
+<link rel="stylesheet" href="assets/quality-inspection-detail.css?v=42ce7a15f4">
+<link rel="stylesheet" href="assets/skynet-config.css?v=d278fefd9c">
+<link rel="stylesheet" href="assets/skynet-config-flow.css?v=7f07c96932">
+<link rel="stylesheet" href="assets/skynet-seat-scores.css?v=255ec5c177">
+<link rel="stylesheet" href="assets/integration-applications.css?v=e7f21c45d4">
+<link rel="stylesheet" href="assets/tenant-store-selector.css?v=b905c15f54">
+<link rel="stylesheet" href="assets/dependency-scenario-settings.css?v=14a3e30e26">
+<link rel="stylesheet" href="assets/integration-scope.css?v=743f747980">
+<link rel="stylesheet" href="assets/field-linkage.css?v=c5d7250fc1">
+<link rel="stylesheet" href="assets/racing-store.css?v=48fdee1d09">
+<link rel="stylesheet" href="assets/smart-fill-review.css?v=85a1d17797">
+</head><body class="review-shell" data-working-version-id="v2.1.0">
+<header class="review-view-bar" data-delivery-nav>
+  <span class="review-view-label">2.0.0 评审原型</span>
+  <div class="review-view-tabs" role="tablist" aria-label="评审视图">
+    <button type="button" id="prototype-tab" role="tab" aria-controls="workspace" aria-selected="true">原型</button>
+    <button type="button" id="release-changes-tab" role="tab" aria-controls="release-changes" aria-selected="false" tabindex="-1">变更对比</button>
+    <button type="button" id="module-ownership-tab" role="tab" aria-controls="module-ownership" aria-selected="false" tabindex="-1">模块归属</button>
+  </div>
+</header>
+<div class="review-view-area">
+  <div id="workspace" role="tabpanel" aria-labelledby="prototype-tab"><noscript>请启用浏览器 JavaScript 后打开此页面。</noscript></div>
+  <section id="release-changes" role="tabpanel" aria-labelledby="release-changes-tab" tabindex="0" hidden>
+    <div class="release-content">
+      <header class="release-heading">
+        <div>
+          <p class="release-versions">1.2.0 → 2.0.0</p>
+          <h1>原型变更对比</h1>
+          <p>以 1.2.0 业务分类与模板流转原型为基准，对照 2.0.0 当前可见功能和办理流程。</p>
+        </div>
+        <a class="release-baseline" href="../../1.2.0/prototype-class-flow/index.html" target="_blank" rel="noopener">查看 1.2.0 基准原型 <span aria-hidden="true">↗</span></a>
+      </header>
+      <div class="release-controls">
+        <label>业务模块 <select id="release-group"><option value="">全部</option></select></label>
+        <label>变更类型
+          <select id="release-type">
+            <option value="">全部</option>
+            <option>新增</option>
+            <option>迭代</option>
+            <option>移除</option>
+            <option>待对接</option>
+          </select>
+        </label>
+        <label>搜索
+          <input id="release-search" type="search" placeholder="功能、说明或原型位置">
+        </label>
+        <button type="button" class="btn" id="release-export">下载全表 CSV</button>
+        <p id="release-result" role="status"></p>
+      </div>
+      <p class="release-hint">登录后可跳转到有权限的页面；箭头后是页内操作提示。待对接不代表生产验收。</p>
+      <div class="release-table-scroll" role="region" aria-label="版本变更对照表" tabindex="0">
+        <table class="release-table">
+          <colgroup><col class="release-col-type"><col class="release-col-name"><col class="release-col-before"><col class="release-col-after"><col class="release-col-location"></colgroup>
+          <thead><tr>
+            <th scope="col">类型</th><th scope="col">功能</th><th scope="col">1.2.0 基准</th>
+            <th scope="col">2.0.0 当前变化</th><th scope="col">2.0.0 原型位置</th>
+          </tr></thead>
+          <tbody id="release-rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+  <section id="module-ownership" role="tabpanel" aria-labelledby="module-ownership-tab" tabindex="0" hidden>
+    <div class="release-content">
+      <header class="release-heading">
+        <div>
+          <p class="release-versions">2.0.0 · 评审说明</p>
+          <h1>模块归属与权限关系</h1>
+          <p>按 AI 外呼、云外呼和公共模块划分，分别说明当前谁能用、哪些条件拟调整。</p>
+        </div>
+      </header>
+      <p class="ownership-note">租户开通模块后，才可分别授予成员 AI 外呼或云呼叫权限。授权后仍按角色和租户／品牌数据范围校验。本表不改变账号授权。</p>
+      <div class="release-table-scroll" role="region" aria-label="模块归属与权限对照表" tabindex="0">
+        <table class="release-table ownership-table">
+          <colgroup><col><col><col><col></colgroup>
+          <thead><tr><th scope="col">模块或功能</th><th scope="col">业务归属</th><th scope="col">当前原型授权条件</th><th scope="col">拟调整条件</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">AI 外呼任务、场景、标签、黑名单、通话与回访记录、用量和报表</th><td>AI 外呼</td><td>租户开通 AI 外呼，成员获 AI 授权，再按角色及数据范围判断。</td><td>沿用现状。</td></tr>
+            <tr><th scope="row">AI 充值管理</th><td>AI 外呼</td><td>仅超管；办理时还要核对租户、AI 服务账户和授权范围。</td><td>沿用现状；普通成员的 AI 授权不包含充值。</td></tr>
+            <tr><th scope="row">人工／预外呼电话操作</th><td>云外呼</td><td>云呼叫开通、成员获云呼叫授权并具备角色权限；本人电话操作还要关联有效坐席。</td><td>沿用现状；AI 授权不包含电话登录、拨打或接听。</td></tr>
+            <tr><th scope="row">预外呼任务、坐席管理与排班、外呼组与队列、话务资源、云话单及报表</th><td>云外呼</td><td>按云呼叫模块、角色和当前授权范围开放；管理页面与电话操作分别校验。</td><td>沿用现状。</td></tr>
+            <tr><th scope="row">质检看板、明细、申诉及词库</th><td>当前主要覆盖云外呼／坐席通话</td><td>按质检角色和当前租户范围判断；坐席申诉按本人及坐席资格，词库按管理权限。</td><td>不随云呼叫开关一刀切，也不代表 AI 话单已接入。</td></tr>
+            <tr><th scope="row">导入批次、业务名单、客户档案</th><td>公共培育</td><td>当前原型依赖云呼叫授权。只开 AI 外呼的成员即使有相应角色，也看不到这三个入口。</td><td>已确认、待实现：只开 AI 外呼也可用这三项，不要求开云呼叫；仍按租户和成员角色管控。</td></tr>
+            <tr><th scope="row">分配规则、培育策略、下发配置及业务字段规则</th><td>公共培育</td><td>配置入口按角色及租户／品牌范围开放；当前原型的分配规则配置还依赖云呼叫授权。</td><td>本次不改。</td></tr>
+            <tr><th scope="row">培育工作台的回访、企微跟进、待下发；分配、下发及填单审核</th><td>公共培育</td><td>坐席作业入口仍受云呼叫授权和坐席绑定限制；审核入口另按对应管理角色和权限判断。</td><td>工作台非电话操作是否独立开放，另行确认，本次不改。</td></tr>
+            <tr><th scope="row">账号／租户／品牌、字典、应用接入、智能体关联</th><td>公共平台</td><td>各入口按角色、组织范围及功能条件开放；字典、应用和智能体另有适用范围。</td><td>沿用现状；不新增第三个模块授权选项。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</div>
+<div id="dialog-root"></div><div id="toast-root" role="status" aria-live="polite"></div>
+<script src="base/js/components/list-order.js?v=895073218d"></script><script src="base/js/nav.js?v=3b6122ac55"></script><script src="base/js/components/role-permissions.js?v=af8359fedb"></script><script src="base/mock/data.js?v=622739b739"></script><script src="base/js/common.js?v=8ebc394e25"></script>
+<script src="base/js/components/unified-categories.js?v=b288af4a27"></script>
+<script src="js/session-store.js?v=fc9ed3981e"></script><script src="base/js/components/organization-store.js?v=827bdea903"></script><script src="base/js/pages/organization.js?v=8773f7e753"></script><script src="base/js/components/catalog-store.js?v=4bd7d80181"></script><script src="base/js/components/legacy-ai-category-fixtures.js?v=1129a02f28"></script><script src="base/js/components/category-links.js?v=b4061ae62a"></script><script src="base/js/pages/catalog.js?v=a1011642eb"></script><script src="base/js/components/business-link.js?v=1b6a052b32"></script><script src="base/js/pages/business.js?v=46d19e99d5"></script><script src="base/js/components/contact-policy.js?v=5ad471a94e"></script><script src="base/js/pages/contacts.js?v=1a247d869e"></script><script src="base/js/modules/ai.bundle.js?v=1b6dc8c53b"></script><script src="base/js/modules/cloud.bundle.js?v=4bfc31dd4f"></script><script src="js/seat-login-mode.js?v=0d21abfde9"></script>
+<script src="js/predictive-prompt-tone.js?v=3d9b91c322"></script>
+<script src="js/withdrawn-flow.js?v=c928908987"></script>
+<script src="js/workbench-performance.js?v=53967be259"></script>
+<script src="js/ai-blacklist-policy.js?v=6a074f0090"></script>
+<script src="js/call-interception-navigation.js?v=b3e765e69a"></script>
+<script src="js/nurture-task-pages.js?v=a079c01139"></script>
+<script src="base/js/adapters/ai-scene-import-source.js?v=c1cee0e99f"></script><script src="js/fetch-dictionary-navigation.js?v=59fe9a238b"></script>
+<script src="js/fetch-dictionary-brand-scope.js?v=aa401098eb"></script>
+<script src="js/foundation-dealer-source.js?v=d9e9b23246"></script>
+<script src="js/tenant-store-selector.js?v=60ac5cc4de"></script>
+<script src="js/review-storage-recovery.js?v=b3ba09603e"></script>
+<script src="js/tenant-directory.js?v=e6c5cdf9b4"></script>
+<script src="js/ai-scene-tenant-directory.js?v=7a4b471b6a"></script>
+<script src="js/ai-scene-classification-form.js?v=2c4eaccff2"></script>
+<script src="js/ai-task-tenant-directory.js?v=6996025881"></script>
+<script src="base/js/components/module-host.js?v=792f4b31b8"></script>
+<script src="base/js/components/login-screen.js?v=451fd5aaf5"></script>
+<script src="js/sample-data.js?v=6f31c0fcef"></script>
+<script src="js/foundation-dictionary-seed.js?v=70f1ccb43b"></script>
+<script src="js/integration-applications.js?v=5bf8c172ab"></script>
+<script src="js/integration-scope-ui.js?v=083dec3987"></script>
+<script src="js/external-dependencies-page.js?v=a3b818b5c0"></script>
+<script src="js/integration-applications-page.js?v=0cdd08dcf7"></script>
+<script src="js/field-linkage-rules.js?v=9991507679"></script>
+<script src="js/racing-store-rules.js?v=6443d44ea8"></script>
+<script src="js/lead-rating-rules.js?v=1bcbaa4586"></script>
+<script src="js/agent-bindings-page.js?v=74aa84b11d"></script>
+<script src="mock/skynet-intake.js?v=eda4303b92"></script>
+<script src="js/skynet-config.js?v=df2e88b997"></script>
+<script src="js/dependency-scenario-settings.js?v=f58ac27e7d"></script>
+<script src="js/batch-failure-log.js?v=b2999cb280"></script>
+<script src="js/skynet-pre-rating.js?v=de1770ce16"></script>
+<script src="js/skynet-excellent-scripts.js?v=33adec5abf"></script>
+<script src="js/skynet-smart-fill.js?v=4d8ad05148"></script>
+<script src="js/smart-fill-review.js?v=cedd1e7d6d"></script>
+<script src="js/skynet-call-analysis.js?v=77df78e4c8"></script>
+<script src="js/skynet-seat-scores.js?v=631d05049f"></script>
+<script src="js/skynet-seat-assignment.js?v=ca82595aca"></script>
+<script src="js/predictive-ai-handoff.js?v=6133c1ddbd"></script>
+<script src="js/skynet-intake.js?v=4292094967"></script>
+<script src="js/skynet-delivery-records.js?v=c33bd4effe"></script>
+<script src="js/foundation.js?v=8fdf4383e2"></script>
+<script src="js/lead-rating-workbench.js?v=5bfee06daa"></script>
+<script src="js/field-linkage-workbench.js?v=3418a4bc69"></script>
+<script src="js/intent-store-identity.js?v=a1c57bd721"></script>
+<script src="js/workbench-followup-history.js?v=685584bbc9"></script>
+<script src="js/workbench-ai-profile.js?v=9dacfa3037"></script>
+<script src="js/workbench.js?v=2f9e51e864"></script>
+<script src="js/lifecycle.js?v=88ef103482"></script>
+<script src="js/integrated-accounts.js?v=e9ca55892a"></script>
+<script src="js/integrated-cloud.js?v=819771ec54"></script>
+<script src="js/inline-workbench.js?v=21eae35988"></script>
+<script src="js/inline-intake.js?v=6bfece76d4"></script>
+<script src="js/inline-handoff.js?v=3d2199ebd2"></script>
+<script src="js/schedule-management.js?v=b640a853d4"></script>
+<script src="js/integrate.js?v=cca25adf2c"></script>
+<script src="js/skynet-config-flow.js?v=5098d2fe3a"></script>
+<script src="js/skynet-config-pages.js?v=11b4219a28"></script>
+<script src="js/skynet-seat-score-page.js?v=cd0d57ecde"></script>
+<script src="js/operations.js?v=dd1625bd45"></script>
+<script src="js/skynet-delivery-review-page.js?v=90a526d474"></script>
+<script src="js/smart-fill-review-page.js?v=784a6e3164"></script>
+<script src="js/business-family-store.js?v=2867846acb"></script>
+<script src="js/foundation-dictionary-import.js?v=f20e1831c9"></script>
+<script src="js/foundation-dictionary.js?v=0ec04c2ec0"></script>
+<script src="js/foundation-dictionary-fields.js?v=ab38c404d5"></script>
+<script src="js/dcc-followup-fields.js?v=fcdda33623"></script>
+<script src="js/catalog-fixtures.js?v=eae468462a"></script>
+<script src="js/field-linkage-page.js?v=5d3d838140"></script>
+<script src="js/racing-store-page.js?v=83c0e9cb9e"></script>
+<script src="js/legacy-demo-catalog-cleanup.js?v=e9c8ec68bd"></script>
+<script src="js/import-batches.js?v=54eb9e03ae"></script>
+<script src="js/customer-profile-records.js?v=c078ac3d7c"></script>
+<script src="mock/quality-inspection.js?v=1ca84e6d5a"></script>
+<script src="js/quality-inspection-store.js?v=b631189e23"></script>
+<script src="js/quality-inspection-details.js?v=f93da3140b"></script>
+<script src="js/quality-inspection-appeals.js?v=502250d24d"></script>
+<script src="js/quality-inspection-insights.js?v=c9b4e75e1b"></script>
+<script src="js/quality-inspection-dashboard.js?v=f1286c73e7"></script>
+<script src="js/quality-model-config-store.js?v=b8b5e8f4f4"></script>
+<script src="js/quality-reference-libraries.js?v=5f4c628530"></script>
+<script src="js/quality-call-source.js?v=0dbfe7fed3"></script>
+<script src="js/quality-inspection-scheduler.js?v=00b8495a46"></script>
+<script src="js/quality-inspection-navigation.js?v=c849f705aa"></script>
+<script src="js/menu-layout.js?v=7939d345e3"></script>
+<script src="base/js/app.js?v=ff05912283"></script>
+<script src="js/release-changes-data.js?v=ec3de3b753"></script>
+<script src="js/release-changes.js?v=454cf9e521"></script>
+<script src="./版本清单.js" data-project-version-index></script>
+  <script src="js/delivery-nav.js"></script>
+</body></html>
