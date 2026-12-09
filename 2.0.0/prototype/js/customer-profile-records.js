@@ -298,7 +298,7 @@
   replace('customer.legacyCustomerIds.push(native.id||customer.id);for(const name',
     "customer.legacyCustomerIds.push(native.id||customer.id);if(native.customerMasterId)customer.masterName=text(native.name);for(const name");
   replace("rowId:item.rowId||item.recordId||'',label:item.batchName",
-    "rowId:item.rowId||item.recordId||'',taskId:item.taskId||'',customerName:item.name||'',label:item.batchName");
+    "rowId:item.rowId||item.recordId||'',taskId:item.taskId||'',customerName:item.name||'',sourceApplication:item.importSource==='manual'?'手工导入':item.sourceApplicationName||item.apiOrigin?.sourceApplicationId||item.sourceApplicationId||(item.importSource==='api'?'外部应用':item.sourceLabel)||'',label:item.batchName");
   replace('recordId:record.recordId,businessCode:record.businessCode', "recordId:record.recordId,customerName:record.currentValues?.IMPORT?.name||record.fields?.name||record.customerName||'',nextAt:record.nextAt||record.run?.nextAt||record.currentNode?.nextAt||'',nextAction:record.workState?.nextActionLabel||record.currentNode?.name||'',businessCode:record.businessCode");
   replace('c.businesses.length||c.followups.length||c.aiFollowups.length||c.calls.length||c.imports.length||c.legacyCustomerIds.length||c.workspaceRecords.length',
     'c.businesses.length||c.legacyCustomerIds.length||c.workspaceRecords.length');
@@ -358,6 +358,50 @@
       started:task.taskAt,at:task.updatedAt||task.taskAt,ref:task.sourceRef,owner:task.owner,visits:task.history||[],deliveryRecords:task.deliveries||[]})).sort((a,b)=>
         (M.stamp(b.started||b.at)??-Infinity)-(M.stamp(a.started||a.at)??-Infinity)||
         (M.stamp(b.at)??-Infinity)-(M.stamp(a.at)??-Infinity)||a.id.localeCompare(b.id));
+  }
+  function profileListSources(customer){
+    const tasks=customer.workspaceRecords,imports=customer.imports;
+    const intakes=tasks.flatMap(task=>task.profileIntakes||[]);
+    const batchIds=new Set([...imports,...intakes].map(row=>row.batchId).filter(Boolean));
+    return {batchCount:batchIds.size,
+      external:[...imports.map(row=>row.businessCode),...intakes.map(row=>row.externalLead),...tasks.map(row=>row.relatedCode)],
+      applications:[...imports.map(row=>[row.sourceApplication,row.at]),
+        ...intakes.map(row=>[row.sourceApplication,row.receivedAt]),
+        ...tasks.map(row=>[row.sourceApplication,row.sourceReceivedAt])]};
+  }
+  function profileExternalCount(values){
+    return String(new Set(values.filter(value=>typeof value==='string'&&value.trim()).map(value=>value.trim())).size);
+  }
+  function profileRecentApplication(entries){
+    const dated=entries.map(([value,at])=>[profileApplicationKind(value),M.stamp(at)])
+      .filter(([kind,at])=>kind&&at!==null);
+    if(!dated.length)return '—';
+    const latest=dated.reduce((max,[,at])=>Math.max(max,at),-Infinity);
+    const kinds=[...new Set(dated.filter(([,at])=>at===latest).map(([kind])=>kind))];
+    return kinds.length===1?kinds[0]:'—';
+  }
+  function profileApplicationKind(value){
+    const source=typeof value==='string'?value.trim():'';
+    if(['manual','MANUAL-BATCH','手工导入'].includes(source))return '手工导入';
+    if(!source||['客户导入','直接联系','来源未记录','未记录','—'].includes(source))return '';
+    return '外部应用';
+  }
+  function profileBatchApplication(row){
+    return row.importSource==='manual'||row.sourceLabel==='手工导入'?'手工导入':
+      row.sourceApplicationName||row.apiOrigin?.sourceApplicationId||row.sourceApplicationId||
+      (row.importSource==='api'?'外部应用':row.sourceLabel);
+  }
+  function profileListFollowup(customer){
+    const {visit,ambiguous}=profileLatestVisit(profileWork(customer));
+    return ambiguous?'待核对':esc(visit?.result||'—');
+  }
+  function profileLastDial(at,customer){
+    const timestamp=M.stamp(at);
+    if(timestamp===null)return esc(time(at,customer.actualDialCount?'拨打时间待核':'尚未拨打'));
+    const results=new Set(customer.calls.filter(call=>call.dialed===true&&!call.linkPending&&M.stamp(call.actualAt)===timestamp)
+      .map(call=>call.resultLabel||'结果待核'));
+    const result=results.size===1?[...results][0]:'结果待核';
+    return esc(time(at))+'<small class="profile-cell-detail" data-profile-last-dial-result>'+esc(result)+'</small>';
   }
   function profileRoundCount(visits){
     const idByNumber=new Map(),ids=new Set();
@@ -447,24 +491,27 @@
   replace("    return '<section class=\"platform-page customer-profile-page\">'+ui.pageHeader('客户档案','按客户号码查看有权的联系和培育记录。'",
     String.raw`    const columns=[{key:'name',label:'客户称呼',render:(value,row)=>'<button type="button" class="table-link" onclick="CustomerProfiles.openDetail('+arg(row.id)+')"><strong>'+esc(value)+'</strong></button>'},
       {key:'phone',label:'客户号码'},
-      {key:'sources',label:'可见来源',render:v=>v.map(x=>'<span class="customer-profile-tag">'+esc(labels[x]||x)+'</span>').join('')},
-      {key:'businessCount',label:'统一业务'},
-      {key:'followupCount',label:'跟进记录',render:(_,row)=>String(row.followups.filter(f=>f.saved||f.archived).length+
-        row.workspaceRecords.reduce((total,task)=>total+(task.history||[]).length,0))},
-      {key:'workspaceRecords',label:'培育任务',render:rows=>String(rows.length)},
-      {key:'callRecordCount',label:'通话记录'},
-      {key:'lastContactAt',label:'最近确认拨打',render:(v,row)=>esc(time(v,row.actualDialCount?'拨打时间待核':'尚未拨打'))},
-      {key:'updatedAt',label:'最近资料更新',render:v=>esc(time(v))},
+      {key:'imports',label:'导入批次',render:(_,row)=>profileListSources(row).batchCount+' 批'},
+      {key:'callRecordCount',label:'通话次数'},
+      {key:'lastContactAt',label:'最近联系',render:profileLastDial},
+      {key:'workspaceRecords',label:'跟进结果',render:(_,row)=>profileListFollowup(row)},
+      {key:'updatedAt',label:'更新时间',render:v=>esc(time(v))},
+      {key:'id',label:'外部线索数',render:(_,row)=>profileExternalCount(profileListSources(row).external)},
+      {key:'id',label:'最近来源应用',render:(_,row)=>profileRecentApplication(profileListSources(row).applications)},
       {key:'id',label:'操作',render:id=>action('查看档案','openDetail',[id])}];
     return '<section class="platform-page customer-profile-page">'+ui.pageHeader('客户档案','按客户号码查看业务、跟进和通话。进入档案查看当前状态与下一步。'`);
   replace("[['','全部'],['AI','AI外呼'],['PREDICTIVE','预外呼'],['MANUAL','人工外呼'],['BUSINESS','统一业务'],['CLOUD','原云呼叫'],['DCC','原预外呼任务'],...result.workKinds.map(kind=>[kind,labels[kind]])]",
     "[['','全部'],['BUSINESS','正式受理业务'],['NURTURE_TASK','培育任务'],['CLOUD','已受理客户资料']]");
   replace("+'</span></div><p class=\"field-hint\">业务跟进与通话分别统计；受理、排队和待核记录不计为实际拨打，未知时长显示为未记录。</p>'+ui.table",
     "+'</span></div>'+ui.table");
+  replace("ui.table(columns,rows.slice((page-1)*10,page*10),{rowOffset:",
+    "ui.table(columns,rows.slice((page-1)*10,page*10),{numbered:false,rowOffset:");
   replace("emptyText:'当前范围暂无可关联客户',emptyDetail:result.status==='partial'?'部分来源尚未可靠取得，请查看上方提示或原来源记录。':'可尝试重置筛选；尚未拨打的已导入业务也可归档查看。'",
     "emptyText:'还没有客户档案',emptyDetail:result.status==='partial'?'部分资料暂不可用，可刷新后重试。':'收到客户资料或正式受理业务后，会在这里显示。'");
 
   cut('  function workspaceMarkup(customer,result){','  function visitMeta(visit){');
   cut('  function aiFollowupMarkup(customer){','  const terminalProfileState=');
+  replace("rowId: row.id, name: row.name, note: row.note || '', enterpriseId:batch.enterpriseId, tenantId:batch.tenantId, ...CustomerBusiness.snapshot(",
+    "rowId: row.id, name: row.name, note: row.note || '', sourceLabel: row.sourceLabel || batch.sourceLabel || '', sourceApplicationName:row.sourceApplicationName||batch.sourceApplicationName||'', sourceApplicationId:row.apiOrigin?.sourceApplicationId||row.sourceApplicationId||batch.sourceApplicationId||'', importSource:batch.manualBatch===true?'manual':batch.source||'', enterpriseId:batch.enterpriseId, tenantId:batch.tenantId, ...CustomerBusiness.snapshot(");
   cloud.html = html;
 })();

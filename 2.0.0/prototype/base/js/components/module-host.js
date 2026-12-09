@@ -1183,9 +1183,15 @@
         const taskAt=[record.createdAt,record.skynet?.internalHandoff?.taskCreatedAt,record.receivedAt]
           .find(value=>profileHistoryStamp(value)!==-Infinity)??'';
         const kind='NURTURE_TASK',recordId=String(record.id||record.taskId),taskId=String(record.taskId);
+        const receipts=(state.skynetReceipts||[]).filter(receipt=>receipt?.tenant===tenantId&&
+          receipt.brandId===c.scope.tenant.brandId&&receipt.taskId===taskId&&String(receipt.recordId)===recordId);
         rows.push({
           kind,recordId,code:taskId,
           relatedCode:record.originalKey||'',tenantId,enterpriseId,phone:record.phone,name:record.name||'',
+          profileIntakes:receipts.map(row=>({batchId:row.importBatchId||'',externalLead:row.originalKey||'',receivedAt:row.receivedAt||'',
+            sourceApplication:row.sourceApplicationId==='MANUAL-BATCH'?'手工导入':row.source||row.sourceApplicationId||''})),
+          sourceApplication:record.sourceApplicationId==='MANUAL-BATCH'?'手工导入':record.source||record.sourceApplicationId||'',
+          sourceReceivedAt:record.receivedAt||'',
           category:record.category||'',owner:seatName(record.ownerId),
           status:record.taskStatus||'',
           taskAt,history,deliveries:profileTaskDeliveries(record,tenantId,ledger,ownTask),
