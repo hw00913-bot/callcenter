@@ -124,8 +124,11 @@
     const callMode = mode(record.callMode);
     if (!started || ended<started || !['人工外呼','预外呼'].includes(callMode)) return null;
     const callId = 'WB-CALL:'+encodeURIComponent(record.taskId)+':'+encodeURIComponent(record.roundId)+':'+started;
-    return callFields(scope,{...taskFields(record),callId,callMode,contact:record.callContact,
+    const connected=timestamp(record.callTiming?.connectedAt);
+    const call=callFields(scope,{...taskFields(record),callId,callMode,contact:record.callContact,
       duration:(ended-started)/1000},'workbench',ended,started,seat);
+    return call&&call.connected===true&&connected>=started&&connected<=ended?
+      {...call,talkSeconds:Math.round((ended-connected)/1000)}:call;
   }
 
   function stageWorkbenchCall(state, requested, record, seat) {

@@ -1,7 +1,6 @@
 (() => {
   'use strict';
 
-  const skynetLayer = 'review-skynet-intake';
   const processingReceipts = new Map();
   let receiptToOpen = null;
   const esc = value => DUI.esc(value);
@@ -15,7 +14,7 @@
     const session = window.DSession;
     const actual = session?.context();
     return !!doc?.defaultView && frame.isConnected && !frame.hidden &&
-      ['PAGE-2204', 'PAGE-2226'].includes(id) && window.DApp?.currentPage() === id &&
+      ['PAGE-2203', 'PAGE-2204', 'PAGE-2226'].includes(id) && window.DApp?.currentPage() === id &&
       actual?.scope.kind === 'tenant' &&
       identity(actual) === identity(context) && identity(actual) === identity(doc.defaultView.DNativeContext?.context) &&
       session.allowed(id, actual) && window.DRolePermissions?.moduleEnabled('cloud', actual);
@@ -23,36 +22,6 @@
 
   function canMount(options, doc) {
     return matchesContext(options, doc) && DSession.roleKey(options.context).endsWith('_admin');
-  }
-
-  function skynetOption(option) {
-    return '<option value="' + esc(option.value) + '">' + esc(option.label) + '</option>';
-  }
-
-  function skynetField({key, label, required, type, options}) {
-    const name = esc(key);
-    const multiple = type === 'multiselect';
-    const inputType = type === 'phone' ? 'tel' : ['datetime-local','date','number'].includes(type) ? type : 'text';
-    const control = type === 'select' || multiple ?
-      '<select name="' + name + '"' + (multiple ? ' multiple' : '') + '>' +
-        (multiple ? '' : '<option value="">请选择</option>') + (options || []).map(skynetOption).join('') + '</select>' :
-      '<input type="' + inputType + '" name="' + name + '"' + (type === 'number' ? ' step="any"' : ' maxlength="160"') + '>';
-    return '<label class="field"><span>' + esc(label) + (required ? ' <em>*</em>' : '') + '</span>' + control + '</label>';
-  }
-
-  function readSkynetField(control) {
-    return control.multiple ? Array.from(control.selectedOptions,option => option.value) : control.value;
-  }
-
-  function populateSkynetField(control, field, value) {
-    const service = window.DSkynetIntake;
-    if (field.type === 'multiselect') {
-      const values = new Set(service.multiselectValues(value).map(item => service.canonicalOption(field,item)?.value));
-      for (const option of control.options) option.selected = values.has(option.value);
-    } else {
-      const scalar = Array.isArray(value) ? (field.type === 'select' ? value[0] : value.join('|')) : value;
-      control.value = (field.type === 'select' ? service.canonicalOption(field,scalar)?.value : scalar) ?? '';
-    }
   }
 
   function persistSkynet(state, mutate, creating) {
@@ -239,184 +208,6 @@
     }, 720);
   }
 
-  function openSkynetImport(options, doc) {
-    if (!canMount(options, doc) || !DSkynetIntake.canSubmit(options.context)) return;
-    const config = DSkynetIntake.configuration(options.context);
-    const settings = DSkynetConfig;
-    const businessTypes = settings.businessTypes(options.context);
-    const rulesOf = categoryId => manualAllocationRules(options.context,categoryId);
-    const defaultType = businessTypes.find(item => item.value === config.categoryId);
-    const initialType = (defaultType && rulesOf(defaultType.value).length ? defaultType :
-      businessTypes.find(item=>rulesOf(item.value).length)) || defaultType || businessTypes[0];
-    const sources = DSkynetIntake.sourceOptions(options.context);
-    const ui = doc.defaultView.PlatformUI;
-    const formId = 'review-skynet-intake-form';
-    const sampleOptions = config.samples.map(sample => skynetOption({value:sample.id,label:sample.label})).join('');
-    ui.openLayer(skynetLayer, `
-      <div class="layer-header"><h2>模拟来件</h2></div>
-      <div class="layer-body">
-        <p class="field-hint"><span data-skynet-current-type></span> · <span data-skynet-current-rule></span></p>
-        <p class="field-hint" data-skynet-input-profile></p>
-        <p class="field-hint">每笔来件须指定分配规则。更换来源、样例、二级分类或分配规则会生成新请求标识。</p>
-        <form id="${formId}" data-skynet-form novalidate>
-          <div class="skynet-fields">
-            <label class="field"><span>来源应用 <em>*</em></span><select name="sourceApplicationId" required>${sources.map(skynetOption).join('')}</select></label>
-            <label class="field"><span>二级分类 <em>*</em></span><select name="categoryId" required>
-              ${businessTypes.length ? businessTypes.map(skynetOption).join('') : '<option value="">暂无可选二级分类</option>'}
-            </select></label>
-            <label class="field"><span>分配规则 <em>*</em></span><select name="assignmentRuleId" required></select></label>
-            <label class="field"><span>演示样例</span><select name="sample">${sampleOptions}</select></label>
-            <label class="field"><span>请求标识 <em>*</em></span><input name="requestId" maxlength="100" required></label>
-            <div data-skynet-profile-fields style="display:contents"></div>
-            <label class="field" data-skynet-external-history><span>外部历史模拟结果</span><select name="historyCase">${config.historyCases.map(skynetOption).join('')}</select></label>
-          </div>
-        </form>
-        <p data-skynet-receipt-result role="status" class="fnw-note" hidden></p>
-      </div>
-      <div class="layer-footer">
-        <button type="button" class="btn" data-skynet-close>关闭</button>
-        <button type="button" class="btn" data-skynet-view-batch hidden>查看本次来件</button>
-        <button type="submit" class="btn btn-primary" form="${formId}" data-skynet-submit disabled>提交模拟来件</button>
-      </div>`, 'wide', {backdropGuard:false});
-    const layer = doc.getElementById(skynetLayer);
-    const form = layer.querySelector('[data-skynet-form]');
-    const resultNode = layer.querySelector('[data-skynet-receipt-result]');
-    const batchButton = layer.querySelector('[data-skynet-view-batch]');
-    const submitButton = layer.querySelector('[data-skynet-submit]');
-    const typeControl = form.elements.categoryId;
-    const ruleControl = form.elements.assignmentRuleId;
-    const typeSummary = layer.querySelector('[data-skynet-current-type]');
-    const ruleSummary = layer.querySelector('[data-skynet-current-rule]');
-    const historyField = form.querySelector('[data-skynet-external-history]');
-    const historyControl = form.elements.historyCase;
-    const fieldContainer = form.querySelector('[data-skynet-profile-fields]');
-    const profileSummary = layer.querySelector('[data-skynet-input-profile]');
-    typeControl.value = initialType?.value || '';
-    let fields = [];
-    let businessCodes = new Map();
-    let selectedVersion = '';
-    let request;
-    function resetRequest() {
-      form.elements.requestId.value = 'TW-' + crypto.randomUUID().slice(0,8).toUpperCase();
-      request = null;
-      resultNode.hidden = true;
-      batchButton.hidden = true;
-    }
-    function updateRuleChoices() {
-      const rules = rulesOf(typeControl.value);
-      ruleControl.innerHTML = skynetOption({value:'',label:rules.length ? '请选择分配规则' : '该二级分类暂无分配规则'}) +
-        rules.map(rule => skynetOption({value:rule.id,label:rule.name + ' · ' + rule.id + ' · v' + rule.version})).join('');
-      ruleControl.disabled = !rules.length;
-      if (rules.length === 1) ruleControl.value = rules[0].id;
-      updateBusinessType();
-    }
-    function updateBusinessType() {
-      const type = businessTypes.find(item => item.value === typeControl.value);
-      const rule = type && settings.ruleById(settings.read(options.getState()),ruleControl.value,type.value);
-      typeSummary.textContent = type ? '二级分类 ' + type.label : '未选择二级分类';
-      ruleSummary.textContent = rule ? rule.name + ' v' + rule.version : ruleControl.disabled ?
-        '此分类暂无可用分配规则，请先在分配规则中启用配置' : '请选择分配规则';
-      submitButton.disabled = !rule;
-      historyField.hidden = !rule || Boolean(rule.cleaning);
-      historyControl.disabled = historyField.hidden;
-      const values = Object.fromEntries(fields.map(field => [field.key,readSkynetField(form.elements.namedItem(field.key))]));
-      const profile = type && settings.intakeFieldProfile(options.context,type.value);
-      const fieldNode = rule?.nodes?.find(node => node.id === 'fields');
-      fields = profile ? DSkynetIntake.fieldsForRule(profile,fieldNode) : [];
-      businessCodes = new Map(rule ? settings.intakeCodeRows(options.context,type.value,rule)
-        .map(row=>[row.key,row.code || row.defaultCode]) : []);
-      selectedVersion = rule?.version || '';
-      fieldContainer.innerHTML = fields.map(field=>skynetField({...field,label:businessCodes.has(field.key) ?
-        field.label+' · '+businessCodes.get(field.key) : field.label})).join('');
-      for (const field of fields) populateSkynetField(form.elements.namedItem(field.key),field,values[field.key]);
-      profileSummary.textContent = profile ? '基础校验字段来源 · ' + profile.sourceLabel : '';
-    }
-    function fillSample() {
-      const sample = config.samples.find(item => item.id === form.elements.sample.value);
-      resetRequest();
-      const input = {...sample?.input};
-      if (sample?.id === 'matched') {
-        const state = DReview21.state({reload:true});
-        const used = new Set([...(state?.records || []).map(row=>row.phone),
-          ...(state?.skynetReceipts || []).map(row=>row.values?.phone)]);
-        let index = 1, phone;
-        do { phone = '1380018' + String(index++).padStart(4,'0'); } while (used.has(phone));
-        Object.assign(input,{phone,originalKey:'SIM-'+form.elements.requestId.value,
-          leadAt:new Date(Date.now()+8*3600000).toISOString().slice(0,16)});
-      }
-      for (const field of fields) populateSkynetField(form.elements.namedItem(field.key),field,input[field.key]);
-      historyControl.value = input.historyCase || '';
-    }
-    function show(result) {
-      if (!layer.isConnected || !canMount(options, doc)) return;
-      const receipt = result.receipt;
-      resultNode.hidden = false;
-      resultNode.dataset.status = receipt?.status || '';
-      resultNode.dataset.receiptId = receipt?.id || '';
-      batchButton.hidden = !receipt;
-      resultNode.textContent = result.error ||
-        [result.duplicate ? '沿用原请求' : '', receipt.requestId, receipt.category, receipt.status, receipt.taskId, receipt.reason,
-          receipt.status === '处理中' ? '' : receipt.taskId ? '可在「来件生成的业务」查看' : '本次来件未生成业务'].filter(Boolean).join(' · ');
-    }
-    form.elements.sample.addEventListener('change', fillSample);
-    form.elements.sourceApplicationId.addEventListener('change', () => { updateRuleChoices(); resetRequest(); });
-    typeControl.addEventListener('change', () => { updateRuleChoices(); resetRequest(); });
-    ruleControl.addEventListener('change', () => { updateBusinessType(); resetRequest(); });
-    layer.querySelector('[data-skynet-close]').onclick = () => ui.closeLayer(skynetLayer);
-    batchButton.onclick = () => {
-      if (!canMount(options, doc) || !resultNode.dataset.receiptId) return;
-      ui.closeLayer(skynetLayer);
-      openSkynetReceipt(resultNode.dataset.receiptId);
-    };
-    form.addEventListener('submit', event => {
-      event.preventDefault();
-      if (!canMount(options, doc) || !DSkynetIntake.canSubmit(DSession.context())) return;
-      const state = DReview21.state({reload:true});
-      const actual = DSession.context();
-      const data = new FormData(form);
-      const input = Object.fromEntries(data);
-      for (const field of fields) if (field.type === 'multiselect') input[field.key] = data.getAll(field.key);
-      const latestRule = settings.ruleById(settings.read(state),input.assignmentRuleId,input.categoryId);
-      if (!latestRule || latestRule.version !== selectedVersion) {
-        show({error:'分配规则已变化，请重新选择分配规则后再提交。'});
-        return;
-      }
-      const externalFields = Object.fromEntries(fields.map(field=>[businessCodes.get(field.key),input[field.key]]));
-      const {requestId,sourceApplicationId,categoryId,assignmentRuleId,historyCase} = input;
-      const result = persistSkynet(state, () => DSkynetIntake.start(state, actual, {
-        requestId,sourceApplicationId,categoryId,assignmentRuleId,historyCase,externalFields
-      }), true);
-      if (result.saveFailed || explicitIntakeRejection(result.error)) window.DBatchFailureLog?.record(actual,'import',{
-        leadCode:input.originalKey,requestId:input.requestId,reason:result.error
-      });
-      request = result.receipt?.id;
-      show(result);
-      if (result.receipt?.status === '处理中') {
-        const receiptId = result.receipt.id;
-        completeSkynetReceipt(actual, receiptId, outcome => {
-          if (request === receiptId) show({...outcome, duplicate:result.duplicate});
-        }, !result.duplicate);
-      }
-    });
-    void window.DSkynetOutboundTargets?.load(options.context);
-    updateRuleChoices();
-    fillSample();
-  }
-
-  function mountSkynetImport(options, doc) {
-    if (!window.DSkynetIntake?.canSubmit(options.context)) return;
-    if (doc.defaultView.RouteRuntime?.snapshot?.()?.key !== 'business-records') return;
-    const actions = doc.querySelector('#page-content .fnw-workspace .page-title-row > .page-actions');
-    if (!actions || actions.querySelector('[data-skynet-open]')) return;
-    const button = doc.createElement('button');
-    button.type = 'button';
-    button.className = 'btn btn-primary';
-    button.dataset.skynetOpen = '';
-    button.textContent = '模拟来件';
-    button.onclick = () => openSkynetImport(options, doc);
-    actions.appendChild(button);
-  }
-
   function receiptDate(value) {
     if (!value) return '—';
     const date = new Date(value);
@@ -462,7 +253,10 @@
   function manualBatchOwnedRowIds(frameWindow,batch) {
     const frame = frameWindow?.frameElement;
     const context = frameWindow?.DNativeContext?.context;
-    if (!frame || !matchesContext({id:'PAGE-2204',frame,context},frameWindow.document) ||
+    const id = window.DApp?.currentPage();
+    if (!frame || !['PAGE-2203','PAGE-2204'].includes(id) ||
+        id === 'PAGE-2203' && frameWindow.RouteRuntime?.snapshot?.()?.key !== 'customer-directory' ||
+        !matchesContext({id,frame,context},frameWindow.document) ||
         !batch?.manualBatch || !batch.ruleDriven || !batch.id ||
         batch.tenantId !== context.scope.id || batch.brandId !== context.scope.tenant.brandId ||
         String(batch.enterpriseId) !== String(context.scope.tenant.enterpriseId) ||
@@ -484,21 +278,101 @@
     return [...receipts.keys()].filter(id=>receipts.get(id));
   }
 
+  function skynetImportCounts(receipt) {
+    if (!receipt.completedAt) return null;
+    const validation = receipt.trace?.find(step => step.nodeId === 'fields');
+    if (validation?.branch === 'invalid') return {success:0, failed:1};
+    if (validation?.branch === 'valid' || (!validation && receipt.mapped && receipt.taskId)) {
+      return {success:1, failed:0};
+    }
+    return null;
+  }
+
+  function directoryImportBatches(frameWindow) {
+    const frame = frameWindow?.frameElement;
+    const context = frameWindow?.DNativeContext?.context;
+    if (!frame || frameWindow.RouteRuntime?.snapshot?.()?.key !== 'customer-directory' ||
+        !matchesContext({id:'PAGE-2203',frame,context},frameWindow.document)) return [];
+    const service = window.DSkynetIntake;
+    if (!service?.canRead(context)) return [];
+    const state = window.DReview21?.state({reload:true});
+    const tenantId = context.scope.id;
+    const {enterpriseId,brandId} = context.scope.tenant;
+    const normalizePhone = frameWindow.CustomerDirectory?.normalizePhone;
+    if (state?.tenant !== tenantId || !enterpriseId || !brandId || !normalizePhone) return [];
+    const operator = DSession.roleKey(context).endsWith('_ops');
+    const ownSeat = operator ? manualBatchOperatorSeat(context,state) : '';
+    if (operator && !ownSeat) return [];
+
+    const tasks = new Map(), receipts = new Map();
+    for (const task of state.records || []) {
+      if (!task?.taskId || !service.isTask(task) || !service.inScope(context,task)) continue;
+      tasks.set(task.taskId,tasks.has(task.taskId) ? null : task);
+    }
+    for (const receipt of state.skynetReceipts || []) {
+      if (!receipt?.id || !service.canRead(context,receipt)) continue;
+      receipts.set(receipt.id,receipts.has(receipt.id) ? null : receipt);
+    }
+    const owners = new Map((state.seats || []).filter(seat => seat.tenant === tenantId)
+      .map(seat => [seat.id,seat.accountId]));
+
+    return [...receipts.values()].flatMap(receipt => {
+      if (!receipt?.requestId || receipt.importBatchId || receipt.sourceApplicationId === 'MANUAL-BATCH' ||
+          skynetImportCounts(receipt)?.success !== 1) return [];
+      const phone = normalizePhone(receipt.values?.phone);
+      if (!phone) return [];
+      const candidate = tasks.get(receipt.taskId);
+      const task = candidate && candidate.id === receipt.recordId ? candidate : null;
+      if (operator && task?.ownerId !== ownSeat) return [];
+      const sourceLabel = receipt.source || '来源未记录';
+      const mode = task?.requiredMode || task?.callMode || '';
+      const createdAt = typeof receipt.receivedAt === 'string' ? receipt.receivedAt : '';
+      return [{
+        id:receipt.id, name:receipt.requestId, tenantId, enterpriseId, brandId, createdAt, sourceLabel,
+        rows:[{
+          id:receipt.id, phone, name:receipt.values?.name || '', businessType:receipt.categoryId,
+          businessTypeLabel:receipt.category, externalDocumentId:receipt.sourceLeadCode || receipt.originalKey,
+          method:mode === 'AI 外呼' ? 'AI外呼' : mode, taskId:task?.taskId || '',
+          taskName:task?.skynet?.processing?.targetTaskName || task?.taskName || '',
+          followup:task?.taskStatus || receipt.status || '未记录', ownerId:owners.get(task?.ownerId) || '',
+          sourceLabel, history:[], calls:[]
+        }]
+      }];
+    });
+  }
+
+  function batchReceiptTasks(context, state) {
+    const service = window.DSkynetIntake;
+    const tasks = new Map();
+    for (const task of state.records || []) {
+      if (!task?.taskId || !task.id || !service.isTask(task) || !service.inScope(context,task) ||
+          task.enterpriseId && String(task.enterpriseId) !== String(context.scope.tenant.enterpriseId)) continue;
+      tasks.set(task.taskId,tasks.has(task.taskId) ? null : task);
+    }
+    return tasks;
+  }
+
+  function batchReceiptTask(tasks, receipt, own) {
+    const task = tasks.get(receipt.taskId);
+    return task && task.id === receipt.recordId && (!own || own.has(receipt.taskId)) ? task : null;
+  }
+
   function readSkynetReceipts(context, state) {
     const service = window.DSkynetIntake;
     if (!service?.canRead(context)) return [];
     const config = service.configuration(context);
     const operator = DSession.roleKey(context).endsWith('_ops');
     const own = operator ? ownManualBatchTasks(context,state) : null;
-    const tasks = new Map(state.records.filter(record => service.isTask(record) && service.inScope(context, record))
-      .map(record => [record.taskId, record]));
+    const tasks = batchReceiptTasks(context,state);
     return (state.skynetReceipts || []).filter(receipt => service.canRead(context, receipt) &&
-      (!own || receipt.sourceApplicationId !== 'MANUAL-BATCH' || own.has(receipt.taskId))).map(receipt => {
-      const task = tasks.get(receipt.taskId);
+      (!own || receipt.sourceApplicationId !== 'MANUAL-BATCH' || batchReceiptTask(tasks,receipt,own))).map(receipt => {
+      const task = batchReceiptTask(tasks,receipt,own);
       const seat = task?.ownerId ? state.seats.find(row => row.id === task.ownerId && row.tenant === state.tenant) : null;
       const processing = receipt.nurtureProcessing;
       const target = task?.skynet.processing?.targetTaskId ? task.skynet.processing : processing;
       const sourceLabel = receipt.source || '天网';
+      const counts = skynetImportCounts(receipt);
+      const importFailure = counts?.failed === 1 ? window.DBatchFailureLog?.receiptFailure?.(receipt) : null;
       const taskStatus = task?.taskStatus || processing?.status;
       const delivery = task && service.deliveryState?.(task);
       const deliveryStatus = delivery?.status === '已下发' ?
@@ -515,8 +389,15 @@
         importBatchRowId:receipt.importBatchRowId,
         ...(Number.isSafeInteger(receipt.sourceLine) && receipt.sourceLine > 0 ? {sourceLine:receipt.sourceLine} : {}),
         name:receipt.requestId, at:receipt.receivedAt,
-        receiptSource:receipt.sourceApplicationId, sourceLabel, receiptStatus:receipt.status,
+        receiptSource:receipt.sourceApplicationId, sourceApplicationId:receipt.sourceApplicationId,
+        sourceLabel, receiptStatus:receipt.status, counts,
+        ...(counts?.failed === 1 ? {
+          importFailureReason:importFailure?.reason || receipt.trace?.find(step=>step.nodeId==='fields' && step.branch==='invalid')?.reason || receipt.reason,
+          importFailureAt:receipt.completedAt
+        } : {}),
         categoryId:receipt.categoryId, categoryName:receipt.category, originalKey:receipt.originalKey, disposition,
+        leadCode:receipt.sourceLeadCode || receipt.originalKey || receipt.localLeadCode,
+        leadName:receipt.values?.name, leadPhone:receipt.values?.phone,
         details:[
           ['批次编号', receipt.id], ['请求标识', receipt.requestId], ['来源', sourceLabel], ['接入应用编号', receipt.sourceApplicationId],
           ['二级分类', receipt.category], ['本地线索编码', receipt.localLeadCode ?? receipt.originalKey],
@@ -543,7 +424,9 @@
           ['下发状态',deliveryStatus], ['下发方式',delivery?.modeLabel],
           ...(receivingTenants ? [['接收租户',receivingTenants]] :
             deliveryTarget ? [[deliveryTarget.type === 'internalTenant' ? '接收租户' : '接收系统',deliveryTarget.label]] : []),
-          ['下发门店',receipt.leadDelivery?.storeName || delivery?.directStore?.name || delivery?.targetLabel],
+          ...(delivery?.dispatchScope==='roundIntentStores' ?
+            [['本轮下发门店',(delivery.stores || []).map(s=>s.id).join('、')],['本条线索对应门店',(receipt.leadDelivery?.storeCodes || []).join('、')]] :
+            [['下发门店',receipt.leadDelivery?.storeName || delivery?.directStore?.name || delivery?.targetLabel]]),
           ['同步回访结果',receipt.nurtureResult?.result], ['同步意向等级',receipt.nurtureResult?.intentLevel],
           ...(delivery?.directDeliveryTarget?.fields || []).map(field=>['直发 · '+field.label,field.value]),
           ['下发时间',delivery?.sentAt ? receiptDate(delivery.sentAt) : ''],
@@ -579,6 +462,19 @@
     });
   }
 
+  function legacyReceiptContact(receipt) {
+    // The linked task's contact fields can change when a later receipt returns.
+    let signature;
+    try { signature = JSON.parse(receipt.signature || 'null'); }
+    catch (_) { return {}; }
+    if (!Array.isArray(signature) || signature[0] !== receipt.category || signature[1] !== receipt.originalKey) return {};
+    const [, , name, phone] = signature;
+    return {
+      leadName:typeof name === 'string' ? name : undefined,
+      leadPhone:typeof phone === 'string' ? phone : undefined
+    };
+  }
+
   function readBatchReceipts(frameWindow) {
     const frame = frameWindow.frameElement;
     const context = frameWindow.DNativeContext?.context;
@@ -596,8 +492,13 @@
       const nurture = receipt.needsNurture ?? task?.needsNurture;
       return {kind:'receipt', batchId:receipt.requestNo, name:receipt.requestNo, at:receipt.receivedAt,
         receiptSource:receipt.sourceApplicationId || receipt.source,
+        sourceApplicationId:receipt.sourceApplicationId, sourceApplicationName:receipt.sourceApplicationId ? receipt.source : undefined,
         categoryId:receipt.categoryContext, categoryName:receipt.category, originalKey:receipt.originalKey,
-        sourceLabel:receipt.source, receiptStatus, disposition, details:[
+        leadCode:receipt.originalKey, ...legacyReceiptContact(receipt), taskId:task?.taskId,
+        sourceLabel:receipt.source, receiptStatus, disposition,
+        counts:receiptStatus === '已接收' ? {success:1, failed:0} : receiptStatus === '未接收' ? {success:0, failed:1} : null,
+        ...(receiptStatus === '未接收' ? {importFailureReason:receipt.detail,importFailureAt:receipt.completedAt} : {}),
+        details:[
           ['来件编号', receipt.requestNo], ['来源', receipt.source], ['接入应用编号', receipt.sourceApplicationId], ['业务分类', receipt.category],
           ['来源线索编号', receipt.originalKey], ['原接入时间', receiptDate(receipt.receivedAt)],
           ['接入结果', receiptStatus], ['是否需要培育', nurture == null ? '—' : nurture ? '是' : '否'],
@@ -607,6 +508,45 @@
         ]};
     });
     return [...existing, ...skynet];
+  }
+
+  function batchImportSources(frameWindow, rows) {
+    const labels = new Map();
+    const frame = frameWindow?.frameElement;
+    const context = frameWindow?.DNativeContext?.context;
+    if (!frame || !matchesContext({id:'PAGE-2204',frame,context},frameWindow.document)) return {labels,options:[]};
+
+    const tenant = context.scope.id;
+    const names = new Map();
+    const options = new Set(['手工导入']);
+    const intakeSources = window.DSkynetIntake?.sourceOptions?.(context) || [];
+    for (const {value,label} of intakeSources) if (value && label) names.set(value,label);
+    try {
+      for (const {id,name} of window.DModuleHost?.currentIntakeApplications?.(tenant) || []) {
+        if (!id || typeof name !== 'string' || !name.trim()) continue;
+        names.set(id,name.trim());
+        options.add(name.trim());
+      }
+    } catch (_) { /* Original receipt sources are still usable. */ }
+
+    for (const row of rows || []) {
+      if (!row || (row.tenantId && row.tenantId !== tenant)) continue;
+      const entry = row.entrySource || row.taskImportSource;
+      if (entry?.tenantId && entry.tenantId !== tenant) continue;
+      const applicationId = row.sourceApplicationId || entry?.sourceApplicationId;
+      let name = '';
+      if (entry?.importChannel === 'MANUAL' || row.source === 'manual' ||
+          row.kind === 'manual' && row.sourceLabel === '手工导入' || applicationId === 'MANUAL-BATCH') {
+        name = '手工导入';
+      } else if (applicationId) {
+        name = names.get(applicationId) || (row.kind === 'receipt' && !row.skynet &&
+          typeof row.sourceApplicationName === 'string' ? row.sourceApplicationName.trim() : '');
+      }
+      if (!name) continue;
+      labels.set(row,name);
+      options.add(name);
+    }
+    return {labels,options:['手工导入',...[...options].filter(name=>name!=='手工导入').sort((a,b)=>a.localeCompare(b,'zh-CN'))]};
   }
 
   function openSkynetReceipt(id) {
@@ -629,26 +569,6 @@
     if (receipt) doc.defaultView.FourNodeWorkspace?.showBatchReceipt(receipt.batchId, receipt.receiptSource);
   }
 
-  function mountIncomingLedger(options, doc) {
-    const actions=doc.querySelector('#page-content .fnw-batches-page .page-title-row .page-actions');
-    if (!actions || !matchesContext(options, doc)) return;
-    const existing=actions.querySelector('[data-skynet-incoming-ledger]');
-    if (!window.DSkynetDeliveryRecords?.canView('incoming')) {
-      existing?.remove();
-      return;
-    }
-    if (existing) return;
-    const button=doc.createElement('button');
-    button.type='button';
-    button.className='btn';
-    button.dataset.skynetIncomingLedger='';
-    button.textContent='内部接收记录';
-    button.onclick=() => {
-      if (matchesContext(options,doc)) window.DReview21InlineHandoff.openSkynetLedger('incoming',{trigger:button});
-    };
-    actions.appendChild(button);
-  }
-
   function resumeSkynetReceipt(frameWindow, id, onFailure) {
     const receipt = readBatchReceipts(frameWindow).find(row => row.skynet && row.batchId === id && row.canResume);
     if (!receipt) return false;
@@ -659,6 +579,142 @@
       }
     });
     return true;
+  }
+
+  function latestTaskVisit(record) {
+    const saved = Array.isArray(record.followupHistory) ? record.followupHistory : [];
+    const identified = new Set();
+    let latest, latestTime = -Infinity;
+    for (const visit of saved.slice().reverse()) {
+      if (!visit || (visit.taskId && visit.taskId !== record.taskId)) continue;
+      const id = visit.visitId || visit.id;
+      const key = id && JSON.stringify([visit.roundId || '',id]);
+      if (key && identified.has(key)) continue;
+      if (key) identified.add(key);
+      const date = [visit.at,visit.date].find(value => typeof value === 'string' && Number.isFinite(Date.parse(value)));
+      const time = Date.parse(date);
+      if (time > latestTime) {
+        latest = {visitAt:date,visitResult:typeof visit.result === 'string' ? visit.result : ''};
+        latestTime = time;
+      }
+    }
+    return latest;
+  }
+
+  function taskDeliveryFacts(context, record, ledger) {
+    const roundId = record.skynet?.roundId;
+    if (!record.skynet) {
+      if (record.decision === '否' && record.handoffState === '已结案') return {delivery:'无需下发'};
+      if (record.handoffRequest || record.decision === '是' && ['待交接','归口待确认'].includes(record.handoffState)) {
+        return {delivery:record.handoffState,deliveryDetail:['结果交接',record.handoffTarget].filter(Boolean).join(' · ')};
+      }
+      return {};
+    }
+    if (!roundId) return {};
+    const delivery = window.DSkynetIntake?.deliveryState?.(record);
+    if (delivery?.roundId !== roundId || (delivery.taskId && delivery.taskId !== record.taskId)) return {};
+    if (['待下发','待下发审核'].includes(delivery.status)) return {delivery:delivery.status};
+    if (delivery.status !== '已下发' || !delivery.sentAt || delivery.taskId !== record.taskId) return {};
+    const statuses = new Map();
+    for (const item of ledger) {
+      if (item.senderTenantId !== context.scope.id || item.taskId !== record.taskId ||
+          item.roundId !== roundId || item.sentAt !== delivery.sentAt || !item.target) continue;
+      const label = window.DSkynetDeliveryRecords.statusLabel(item);
+      statuses.set(label,(statuses.get(label) || 0) + 1);
+    }
+    return {delivery:'已下发', deliveryDetail:[...statuses].map(([label,count]) => label + ' ' + count + ' 个目标').join(' · ')};
+  }
+
+  function businessListDeliveryRows() {
+    try { return window.DSkynetDeliveryRecords?.list('sent').rows || []; }
+    catch (_) { return []; }
+  }
+
+  function intakeTaskFacts(context, record, originalReceipt, ledger) {
+    const binding = originalReceipt?.assignmentRuleId && originalReceipt.assignmentRuleVersion ? originalReceipt : record.skynet;
+    const rule = binding?.assignmentRuleId && binding.assignmentRuleName && binding.assignmentRuleVersion ?
+      binding.assignmentRuleName + ' · v' + String(binding.assignmentRuleVersion).replace(/^v/i,'') : '';
+    const status = record.taskStatus || record.intakeState;
+    let delivery;
+    try { delivery = taskDeliveryFacts(context,record,ledger); }
+    catch (_) { /* Other verified fields remain available. */ }
+    return {
+      source:originalReceipt?.source || record.source || originalReceipt?.sourceApplicationId || record.sourceApplicationId,
+      sourceRef:originalReceipt?.importBatchId || originalReceipt?.requestId || originalReceipt?.requestNo,
+      rule, status:status || '', statusDetail:status ? record.waitReason : undefined,
+      ...latestTaskVisit(record),
+      ...delivery
+    };
+  }
+
+  function batchListTaskFacts(frameWindow, receiptRows) {
+    const frame = frameWindow?.frameElement;
+    const context = frameWindow?.DNativeContext?.context;
+    const result = new Map();
+    const service = window.DSkynetIntake;
+    if (!frame || !Array.isArray(receiptRows) || !receiptRows.length ||
+        !matchesContext({id:'PAGE-2204',frame,context},frameWindow.document) || !service?.canRead(context)) return result;
+    const state = window.DReview21?.state({reload:true});
+    if (state?.tenant !== context.scope.id) return result;
+
+    const key = (id,source) => JSON.stringify([id,source]);
+    const requested = new Set(receiptRows.filter(row => row?.batchId && row.receiptSource)
+      .map(row => key(row.batchId,row.receiptSource)));
+    const receipts = new Map();
+    for (const receipt of state.skynetReceipts || []) {
+      if (!receipt?.id || !service.canRead(context,receipt)) continue;
+      const id = key(receipt.id,receipt.sourceApplicationId);
+      if (requested.has(id)) receipts.set(id,receipts.has(id) ? null : receipt);
+    }
+    const tasks = batchReceiptTasks(context,state);
+    const own = DSession.roleKey(context).endsWith('_ops') ? ownManualBatchTasks(context,state) : null;
+    const ledger = businessListDeliveryRows();
+    for (const [id,receipt] of receipts) {
+      if (!receipt) continue;
+      const task = batchReceiptTask(tasks,receipt,own);
+      if (!task && own && receipt.sourceApplicationId === 'MANUAL-BATCH') continue;
+      const facts = intakeTaskFacts(context,task || {},receipt,ledger);
+      const processing = task?.skynet?.processing;
+      const seats = task?.ownerId ? (state.seats || []).filter(seat =>
+        seat.id === task.ownerId && seat.tenant === context.scope.id) : [];
+      const target = processing?.targetTaskId && !processing.waitingForTarget &&
+        (!processing.targetTaskTenantId || processing.targetTaskTenantId === context.scope.id) ?
+        processing.targetTaskName || processing.targetTaskId : seats.length === 1 ? seats[0].name : '';
+      const times = [task?.updatedAt,facts.visitAt,receipt.completedAt,task?.createdAt,receipt.receivedAt];
+      const updatedAt = times.filter(value => typeof value === 'string' && Number.isFinite(Date.parse(value)))
+        .sort((a,b) => Date.parse(b) - Date.parse(a))[0];
+      result.set(id,{
+        ...facts, status:facts.status || receipt.status, statusDetail:task ? facts.statusDetail : receipt.reason,
+        taskId:task?.taskId, node:processing?.strategyNodeName || task?.skynet?.strategyPath?.at(-1)?.name,
+        method:task?.requiredMode || task?.callMode, target, assigned:Boolean(target), updatedAt
+      });
+    }
+    return result;
+  }
+
+  function businessTaskFacts(frameWindow, nativeIds) {
+    const frame = frameWindow.frameElement;
+    const context = frameWindow.DNativeContext?.context;
+    if (!frame || !canMount({id:'PAGE-2226',frame,context},frameWindow.document) ||
+        !window.DReview21Operations?.canManage(context) || !nativeIds?.length) return new Map();
+    const service = window.DSkynetIntake;
+    const state = window.DReview21?.state({reload:true});
+    if (!service?.canRead(context) || state?.tenant !== context.scope.id) return new Map();
+    const requested = new Set(nativeIds);
+    const linked = new Map();
+    for (const task of state.records || []) {
+      if (task?.provenanceVerified !== true || !requested.has(task.nativeRecordId) ||
+          !service.isTask(task) || !service.inScope(context,task)) continue;
+      linked.set(task.nativeRecordId,linked.has(task.nativeRecordId) ? null : task);
+    }
+    const receipts = new Map((state.skynetReceipts || [])
+      .filter(receipt => service.canRead(context,receipt)).map(receipt => [receipt.id,receipt]));
+    const ledger = linked.size ? businessListDeliveryRows() : [];
+    return new Map([...linked].filter(([,task])=>task).map(([id,task])=>{
+      const candidate = receipts.get(task.skynet.intakeId);
+      const original = candidate?.taskId === task.taskId && candidate.recordId === task.id ? candidate : null;
+      return [id,intakeTaskFacts(context,task,original,ledger)];
+    }));
   }
 
   function mountIntakeTasks(options, doc) {
@@ -691,14 +747,20 @@
     });
     let section = doc.querySelector('[data-review21-intake-task-list]');
     if (!linked.length) { section?.remove(); return; }
+    const ledger = businessListDeliveryRows();
     const rows = linked.filter(({record,categoryId})=>(!category || categoryId===category) &&
       (!keyword || [record.name,record.localLeadCode,record.originalKey,record.phone,record.taskId].some(value=>String(value || '').toLowerCase().includes(keyword))) &&
-      (!assignment || Boolean(record.ownerId)===(assignment==='assigned'))).map(({record,receipt,receiptId})=>({
-        code:record.localLeadCode || record.originalKey, category:record.category, name:record.name, taskId:record.taskId,
-        mode:record.requiredMode || record.callMode, owner:state.seats.find(seat=>seat.id===record.ownerId)?.name || '',
-        status:window.DReview21Workbench.progress(record), detail:record.waitReason || '', receiptId,
-        date:receiptDate(receipt.completedAt || receipt.receivedAt)
-      }));
+      (!assignment || Boolean(record.ownerId)===(assignment==='assigned'))).map(({record,receipt,receiptId})=>{
+        const first = record.skynet ? receipts.get(record.skynet.intakeId) : receipt;
+        const original = first && (!record.skynet ||
+          (first.taskId === record.taskId && first.recordId === record.id)) ? first : null;
+        return {
+          code:record.localLeadCode || record.originalKey, category:record.category, name:record.name, taskId:record.taskId,
+          mode:record.requiredMode || record.callMode, owner:state.seats.find(seat=>seat.id===record.ownerId)?.name || '',
+          ...intakeTaskFacts(context,record,original,ledger), receiptId,
+          date:receiptDate(receipt.completedAt || receipt.receivedAt)
+        };
+      });
     const signature = JSON.stringify(rows);
     if (section?.dataset.signature===signature) return;
     if (!section) {
@@ -709,15 +771,26 @@
     }
     section.dataset.signature = signature;
     const ui = doc.defaultView.PlatformUI;
+    const cell = (value,detail) => esc(value || '—') +
+      (detail ? '<small class="fnw-secondary">'+esc(detail)+'</small>' : '');
     const columns = [
-      {key:'code',label:'业务编码'}, {key:'category',label:'业务分类'}, {key:'name',label:'客户'},
-      {key:'taskId',label:'任务编号'}, {key:'mode',label:'办理方式'}, {key:'owner',label:'跟进坐席'},
-      {key:'status',label:'处理进度',render:(status,row)=>esc(status)+(row.detail?'<small class="fnw-secondary">'+esc(row.detail)+'</small>':'')},
-      {key:'date',label:'更新时间'}, {key:'receiptId',label:'操作',render:id=>id?
+      {key:'code',label:'业务编码',help:'来件生成业务时记录的线索编码。'},
+      {key:'category',label:'业务分类',help:'该来件归属的二级业务分类。'},
+      {key:'name',label:'客户',help:'关联培育任务中记录的客户称呼。'},
+      {key:'source',label:'接入来源',help:'原始来件记录中的来源和批次号或请求编号。',render:(value,row)=>cell(value,row.sourceRef)},
+      {key:'taskId',label:'任务编号',help:'本次来件关联的培育任务编号。'},
+      {key:'mode',label:'办理方式',help:'关联任务当前使用的办理方式。'},
+      {key:'owner',label:'跟进坐席',help:'当前负责跟进该任务的坐席。'},
+      {key:'rule',label:'分配规则',help:'原来件绑定的分配规则名称和版本。缺少绑定证据时显示「—」。',render:value=>cell(value)},
+      {key:'status',label:'当前办理状态',help:'关联任务保存的办理状态和等待原因。',render:(value,row)=>cell(value,row.statusDetail)},
+      {key:'visitAt',label:'最近回访',help:'同一任务最近一条已保存回访的时间和结果。',render:(value,row)=>cell(value && (/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : receiptDate(value)),row.visitResult)},
+      {key:'delivery',label:'下发进展',help:'当前任务及对应轮次的下发记录和接收回执。',render:(value,row)=>cell(value,row.deliveryDetail)},
+      {key:'date',label:'更新时间',help:'来件清洗完成时间，缺少时取接入时间。'},
+      {key:'receiptId',label:'操作',help:'有原来件可查看时打开对应来件详情。',render:id=>id?
         '<button type="button" class="btn-link" data-review-intake-receipt="'+esc(id)+'">查看来件</button>':'—'}
     ];
     section.innerHTML = '<div class="panel-header"><h3>来件生成的业务</h3><span>共 '+rows.length+' 条</span></div>'+ui.table(columns,rows,
-      {emptyText:'当前筛选暂无来件生成的业务'});
+      {businessScrollLabel:'来件生成的业务，横向滚动表格',sequenceHelp:'按当前筛选结果的展示顺序编号。',emptyText:'当前筛选暂无来件生成的业务'});
     if (rows.length) section.querySelectorAll('tbody tr').forEach(row=>{row.dataset.review21IntakeTask = '';});
     section.onclick = event=>{
       const button = event.target.closest('[data-review-intake-receipt]');
@@ -730,14 +803,12 @@
     let doc;
     try { doc = options.frame.contentDocument; } catch { return; }
     if (options.id === 'PAGE-2204') {
-      mountIncomingLedger(options, doc);
       return mountSkynetReceipt(options, doc);
     }
     if (options.id !== 'PAGE-2226' || !canMount(options, doc)) return;
-    mountSkynetImport(options, doc);
     mountIntakeTasks(options, doc);
   }
 
-  window.DReview21InlineIntake = {mount,readBatchReceipts,manualBatchOwnedRowIds,openSkynetReceipt,resumeSkynetReceipt,
+  window.DReview21InlineIntake = {mount,readBatchReceipts,batchImportSources,businessTaskFacts,batchListTaskFacts,manualBatchOwnedRowIds,directoryImportBatches,openSkynetReceipt,resumeSkynetReceipt,
     manualAllocationRules,routeManualBatch,validateManualBatchRow};
 })();

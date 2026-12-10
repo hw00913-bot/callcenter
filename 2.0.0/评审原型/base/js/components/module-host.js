@@ -1107,13 +1107,6 @@
   function profileHistoryStamp(value){
     return frames.cloud?.contentWindow?.CustomerProfile?.stamp?.(value) ?? -Infinity;
   }
-  function profileVisitIntent(visit){
-    const fields=visit.details&&typeof visit.details==='object'&&!Array.isArray(visit.details)?visit.details:{};
-    const storeValue=fields.intentStore??visit.intentStore, snapshot=visit.intentStoreIdentity;
-    const label=storeValue!=null&&snapshot?.value===storeValue?snapshot.store?.name:'';
-    return {level:fields.intentLevel??visit.intentLevel??'',series:fields.intentCar??fields.intentSeries??visit.intentCar??'',
-      store:label||storeValue||''};
-  }
   function profileSavedVisitFields(visit){
     const details=visit.details&&typeof visit.details==='object'&&!Array.isArray(visit.details)?visit.details:{};
     const snapshot=Array.isArray(visit.detailFields)?visit.detailFields.filter(field=>
@@ -1130,11 +1123,12 @@
       return value==null||value===''||Array.isArray(value)&&!value.length?[]:[[label,value]];
     });
   }
-  function profileTaskHistory(state,record,includeFields=false,enterpriseId=record.enterpriseId){
+  function profileTaskHistory(state,record,includeFields=false,enterpriseId=record.enterpriseId,aiOptions={}){
     const saved=Array.isArray(record.followupHistory)?record.followupHistory:[];
     const seen=new Set();
     const visits=saved.slice().reverse().filter(visit=>{
-      if(!visit||typeof visit!=='object'||(visit.taskId&&String(visit.taskId)!==String(record.taskId))||
+      if(!visit||typeof visit!=='object'||visit.draft||visit.isDraft||visit.saved===false||['draft','草稿'].includes(visit.status)||
+         (visit.taskId&&String(visit.taskId)!==String(record.taskId))||
          (visit.tenant&&visit.tenant!==record.tenant)||(visit.brandId&&visit.brandId!==record.brandId)||
          (visit.enterpriseId&&enterpriseId&&String(visit.enterpriseId)!==String(enterpriseId)))return false;
       const id=visit.visitId||visit.id;
@@ -1147,7 +1141,8 @@
       result:visit.result||'',note:visit.note||'',at:[visit.at,visit.date].find(value=>profileHistoryStamp(value)!==-Infinity)??'',
       by:visit.operatorName||state.seats.find(seat=>seat.tenant===record.tenant&&seat.id===visit.seat)?.name||'',
       roundId:visit.roundId||'',roundNumber:visit.roundNumber,method:visit.callMode||visit.callType||'',
-      ...(includeFields?{intent:profileVisitIntent(visit),fields:profileSavedVisitFields(visit)}:{})
+      ...(includeFields?{summaryFields:window.DCustomerFollowupSummary.read(record,visit),
+        aiSummary:window.DCustomerFollowupSummary.readAI(record,visit,aiOptions),fields:profileSavedVisitFields(visit)}:{})
     })).sort((a,b)=>profileHistoryStamp(b.at)-profileHistoryStamp(a.at));
   }
   function profileLinkedReceipts(record,receipts){
@@ -1244,6 +1239,18 @@
       if(!enterpriseId||!brandId||state?.tenant!==tenantId||!Array.isArray(state.records)||!review.isLatest(state))
         return {status:'loading',data:{rows:[],kinds}};
 
+      const native=frames.cloud?.contentWindow;
+      const currentScope=outboundScopeKey(c);
+      const sameNative=Boolean(currentScope&&outboundScopeKey(native?.DNativeContext?.context)===currentScope);
+      const nativeCalls=sameNative&&access.callsAllowed ?
+        (native.CloudCallData?.calls || []).filter(row=>native.AppState?.authorizeObject?.('',row)===true) : [];
+      const statusDomain=sameNative&&native.DFlowStatusDomains?.find(item=>item.id==='DCC_LOCAL_LABEL');
+      const dictionary=access.callsAllowed&&window.DReview21FoundationDictionary?.read(brandId);
+      const aiOptions={allowed:access.callsAllowed,enterpriseId,stamp:profileHistoryStamp,
+        calls:access.callsAllowed?[...(state.callRecords || []),...(state.qualityCallAttempts || []),...nativeCalls]:[],
+        intentLevels:aiResultDictionary(dictionary?.items,'INTENT_LEVEL'),
+        statuses:statusDomain?.statuses || [],
+        normalizeStatus:sameNative?native.DFlowNormalizeStatus:undefined};
       const rows=[];
       const ledger=assignments&&window.DSkynetDeliveryRecords?.canView('sent')?
         window.DSkynetDeliveryRecords.list('sent').rows||[]:[];
@@ -1260,7 +1267,7 @@
         if(!record.phone||taskCounts.get(record.taskId)!==1)continue;
         const ownTask=boundSeats.length===1&&record.ownerId===boundSeats[0].id;
         if(!ownTask&&!assignments)continue;
-        const history=profileTaskHistory(state,record,true,enterpriseId);
+        const history=profileTaskHistory(state,record,true,enterpriseId,aiOptions);
         const taskAt=[record.createdAt,record.skynet?.internalHandoff?.taskCreatedAt,record.receivedAt]
           .find(value=>profileHistoryStamp(value)!==-Infinity)??'';
         const kind='NURTURE_TASK',recordId=String(record.id||record.taskId),taskId=String(record.taskId);
@@ -1274,6 +1281,10 @@
         rows.push({
           kind,recordId,code:taskId,
           relatedCode:record.originalKey||'',tenantId,enterpriseId,phone:record.phone,name:record.name||'',
+          profileIntakes:receipts.map(row=>({batchId:row.importBatchId||'',externalLead:row.originalKey||'',receivedAt:row.receivedAt||'',
+            sourceApplication:row.sourceApplicationId==='MANUAL-BATCH'?'手工导入':row.source||row.sourceApplicationId||''})),
+          sourceApplication:record.sourceApplicationId==='MANUAL-BATCH'?'手工导入':record.source||record.sourceApplicationId||'',
+          sourceReceivedAt:record.receivedAt||'',
           category:record.category||'',owner:seatName(record.ownerId),
           status:record.taskStatus||'',
           taskAt,history,deliveries,deliveryStatus:pending||(deliveries.length?'已下发':'未记录'),

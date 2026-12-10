@@ -110,6 +110,17 @@
     auditEnabled:true,deliveryTargetType:'internalTenant',deliveryTargetId:'',deliveryMode:'oneToOne'
   };
   const deliveryHandlingKeys = [...Object.keys(deliveryHandlingDefaults),'application'];
+  const roundStoreScope = 'roundIntentStores';
+
+  function useRoundStoreScope(template) {
+    template.dispatchScope = roundStoreScope;
+    delete template.modes;
+    delete template.deliveryMode;
+    for (const handling of Object.values(template.handlingByKind || {})) {
+      if (handling && typeof handling === 'object') delete handling.deliveryMode;
+    }
+    return template;
+  }
   const deliveryTargetTypes = ['internalTenant','externalSystem'];
   const defaultDeliveryCriteria = () => ({intent:[],lowQuality:[]});
   const defaultDeliveryMapping = () => [
@@ -194,6 +205,15 @@
       prior.isCurrent = false;
       book[kind].push({...upgraded,isCurrent:true,enabled:true,version:nextVersion(book,kind,prior.id)});
     }
+    // Preserve the stock pre-r18 version: an existing task can still reference it by ID and version.
+    const stock = list(book,'deliveryTemplates').find(row => row.id === defaultDeliveryId &&
+      row.name === '天网下发模板' && row.categoryId === fixture.categoryId && !row.savedAt && !row.savedBy &&
+      configurationStatus(row) === 'enabled' && row.criteria && row.dispatchScope !== roundStoreScope);
+    if (stock) {
+      const upgraded = useRoundStoreScope(copy(stock));
+      stock.isCurrent = false;
+      book.deliveryTemplates.push({...upgraded,isCurrent:true,version:nextVersion(book,'deliveryTemplates',stock.id)});
+    }
     return book;
   }
 
@@ -204,8 +224,8 @@
       binding.taskAssignmentRuleId === defaultRuleId && binding.taskAssignmentRuleVersion === '1.0' ||
       binding.nurtureTemplateId === defaultNurtureId && ['1.0','1.1'].includes(binding.nurtureTemplateVersion) ||
       binding.matchedTemplateId === defaultNurtureId && ['1.0','1.1'].includes(binding.matchedTemplateVersion) ||
-      binding.deliveryTemplateId === defaultDeliveryId && binding.deliveryTemplateVersion === '1.0' ||
-      binding.matchedDeliveryTemplateId === defaultDeliveryId && binding.matchedDeliveryTemplateVersion === '1.0'));
+      binding.deliveryTemplateId === defaultDeliveryId && ['1.0','1.1'].includes(binding.deliveryTemplateVersion) ||
+      binding.matchedDeliveryTemplateId === defaultDeliveryId && ['1.0','1.1'].includes(binding.matchedDeliveryTemplateVersion)));
   }
 
   function read(state) {
@@ -243,7 +263,7 @@
       const defaults = Boolean(template.handlingByKind) && !template.criteria[value]?.length && !template.aiCriteria?.[value]?.length;
       const handling = deliveryHandling(template,value,{defaults});
       return typeof handling.auditEnabled === 'boolean' && deliveryTargetTypes.includes(handling.deliveryTargetType) &&
-        deliveryModes.some(mode => mode.value === handling.deliveryMode);
+        (template.dispatchScope === roundStoreScope || deliveryModes.some(mode => mode.value === handling.deliveryMode));
     }));
   }
 
@@ -1219,6 +1239,8 @@
   const aiDeliveryTagKey = 'round.aiTags';
   const aiCentralTagKey = 'round.aiCentralTags';
   const aiDeliveryStatusKey = 'round.aiCallStatus';
+  const aiIntentLevelKey = 'round.aiIntentLevel';
+  const aiLeadStatusKey = 'round.aiLeadStatus';
   const aiDurationKey = 'round.aiDurationSeconds';
   const aiDurationOperators = Object.freeze([
     {value:'greater',label:'大于'},{value:'atLeast',label:'大于等于'},{value:'equal',label:'等于'},
@@ -1228,14 +1250,18 @@
     return window.DSkynetOutboundTargets?.aiDeliveryOptions?.(context,categoryId) ||
       {status:'unavailable',reason:'中台标签暂不可读取，请稍后重试。',tags:[],centralTags:[],statuses:[]};
   }
-  function aiDeliveryConditionFields({centralTags = [],statuses,reason}) {
-    return [{key:aiCentralTagKey,label:'中台标签',options:centralTags,customCondition:true,
-      emptyHint:reason || '当前租户类型和二级分类暂无可选中台标签，请在「AI 标签配置」核对。'},
-      {key:aiDeliveryStatusKey,label:'AI 通话状态',options:statuses,taskCondition:true},
-      {key:aiDurationKey,label:'通话时长（秒）',type:'number'}];
+  function aiDeliveryConditionFields({centralTags=[],statuses=[],intentLevels=[],leadStatuses=[],reason}, includeLegacyLeadStatus=false) {
+    return [
+      {key:aiDeliveryStatusKey,label:'回访结果（通话状态）',options:statuses,taskCondition:true,customCondition:true,emptyHint:'当前租户的通话状态尚未就绪。'},
+      {key:aiIntentLevelKey,label:'意向等级',options:intentLevels,customCondition:true,emptyHint:'当前品牌暂无可用的意向等级。'},
+      {key:aiLeadStatusKey,label:'线索状态',options:leadStatuses,customCondition:true,emptyHint:'当前品牌暂无可用的线索状态。'},
+      {key:aiDurationKey,label:'呼叫时长（秒）',type:'number'},
+      {key:aiCentralTagKey,label:'中台标签',options:centralTags,customCondition:true,
+        emptyHint:reason || '当前租户类型和二级分类暂无可选中台标签，请在「AI 标签配置」核对。'}
+    ].filter(field=>includeLegacyLeadStatus || field.key!==aiLeadStatusKey);
   }
-  function aiDeliveryRuleFieldsFor(context,categoryId) {
-    return aiDeliveryConditionFields(aiDeliveryOptions(context,categoryId));
+  function aiDeliveryRuleFieldsFor(context,categoryId,{includeLegacyLeadStatus=false}={}) {
+    return aiDeliveryConditionFields(aiDeliveryOptions(context,categoryId),includeLegacyLeadStatus);
   }
   function durationSeconds(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -1267,12 +1293,12 @@
     }
     return [...aliases.values()].filter(Boolean);
   }
-  function normalizeAiDeliveryRule(rule,name,context,categoryId) {
+  function normalizeAiDeliveryRule(rule,name,context,categoryId,includeLegacyLeadStatus=true) {
     requireValue(Array.isArray(rule?.conditions) && rule.conditions.length > 0,'请为'+name+'添加至少一个条件。');
     const {logic='and'}=rule;
     requireValue(['and','or','not'].includes(logic),'请选择下发规则的条件关系。');
     const options = aiDeliveryOptions(context,categoryId);
-    const fields = aiDeliveryConditionFields(options);
+    const fields = aiDeliveryConditionFields(options,includeLegacyLeadStatus);
     const legacyTagField = {key:aiDeliveryTagKey,label:'供应商标签',options:options.tags};
     const seen = new Set();
     let supplierId='';
@@ -1284,13 +1310,17 @@
       seen.add(identity);
       if(key===aiDurationKey){
         const value=durationSeconds(condition.value);
-        requireValue(aiDurationOperators.some(item=>item.value===condition.operator)&&value!==null,'通话时长必须为非负整数秒。');
+        requireValue(aiDurationOperators.some(item=>item.value===condition.operator)&&value!==null,'请填写非负整数秒，并选择呼叫时长的比较方式。');
         return {field:key,operator:condition.operator,value:String(value)};
       }
-      requireValue(condition.operator==='equal','AI 标签和通话状态只支持等于。');
+      requireValue(condition.operator==='equal',field.label+'只支持等于所选值。');
       const values=Array.isArray(condition.value)?condition.value:[condition.value];
       const selected=[...new Set(values)].map(value=>field.options.find(option=>option.value===value));
       requireValue(selected.length&&selected.every(Boolean),'请选择当前可用的'+field.label+'。');
+      if(key===aiIntentLevelKey || key===aiLeadStatusKey || key===aiDeliveryStatusKey){
+        return {field:key,operator:'equal',value:selected.map(option=>option.value),
+          aiValueOptions:field.options.map(({value,label,aliases=[]})=>({value,label,aliases:[...aliases]}))};
+      }
       if(key===aiCentralTagKey){
         return {field:key,operator:'equal',value:selected.map(tag=>tag.value),
           aiTagOptions:selected.map(({value,label,code})=>({value,label,code})),
@@ -1335,7 +1365,9 @@
     try {
       const label = deliveryTypes.find(item => item.value === type)?.label;
       requireValue(label,'请选择有效的下发类型。');
-      return {value:(ai ? normalizeAiDeliveryRule : normalizeDeliveryRule)(rule,label + '规则 ' + (index + 1),context,categoryId)};
+      const name = label + '规则 ' + (index + 1);
+      return {value:ai ? normalizeAiDeliveryRule(rule,name,context,categoryId,false) :
+        normalizeDeliveryRule(rule,name,context,categoryId)};
     } catch (error) {
       return {error:error.message};
     }
@@ -1365,20 +1397,19 @@
   const protectedDeliveryOutput = new Set(['originalKey','dealer','intentStore','sourceLeadCode','localLeadCode','clueid','hclueid',
     '线索编号','原线索编号','意向门店','接收门店','下发门店','__proto__','constructor','prototype']);
   function deliveryOutputFieldsFor(context,categoryId,mapping = []) {
-    const {model,source} = categoryDirectory(context);
-    let definitions = [];
-    try {
-      const rows = model?.fields?.(categoryId,source);
-      if (Array.isArray(rows)) definitions = rows;
-    } catch (_) { return []; }
+    const definitions = configuredFollowupDefinitions(context,categoryId);
     const reserved = new Set([...protectedDeliveryOutput,...mapping.filter(row=>protectedDeliveryOutput.has(row.source)).map(row=>row.target)]);
     return directDeliveryFieldOptions(context,categoryId).flatMap(field=>{
-      const definition = (definitions || []).find(row=>row.id===field.id);
-      const followupKey = window.DReview21DccFollowupFields?.fieldKey?.(definition || {}) || 'field:'+field.id;
+      const definition = definitions.find(row=>row.id===field.id);
+      if (!definition) return [];
+      const followupKey = window.DReview21DccFollowupFields?.fieldKey?.(definition) || 'field:'+field.id;
       const alias = mapping.find(row=>row.source===field.key);
       const target = alias?.target || field.key;
-      return reserved.has(field.key) || reserved.has(followupKey) || reserved.has(target) ||
-        mapping.some(row=>row.target===target && row.source!==field.key) ? [] : [{...field,followupKey,target}];
+      if (reserved.has(field.key) || reserved.has(followupKey) || reserved.has(target) ||
+          mapping.some(row=>row.target===target && row.source!==field.key)) return [];
+      const output = {...field,followupKey,target,type:definition.type || 'text',
+        ...(followupKey==='contactStatus' || field.key==='contactStatus' ? {aiDefaultSource:'status'} : {})};
+      return [['select','multiselect'].includes(output.type) ? choiceCondition(output,definition) : output];
     });
   }
 
@@ -1393,6 +1424,21 @@
     ];
   }
 
+  function aiDeliveryOutputSourcesForField(field,sources) {
+    if (!field) return [];
+    if (field.aiDefaultSource) return sources.filter(source=>source.value===field.aiDefaultSource);
+    if (field.type==='number') return sources.filter(source=>source.value==='duration');
+    if (field.options || ['date','datetime'].includes(field.type)) return sources.filter(source=>source.value!=='duration');
+    return sources;
+  }
+
+  function deliveryOutputValueMode(row) {
+    if (row.valueMode !== undefined) return row.valueMode;
+    const value = row.fixedValue;
+    const hasFixed = Array.isArray(value) ? value.length>0 : Number.isFinite(value) || Boolean(text(value));
+    return hasFixed ? 'fixed' : 'round';
+  }
+
   function clearDeliveryOutputRequiredFlags(template) {
     for (const channels of Object.values(template.fieldsByChannel ?? {})) {
       for (const rows of Object.values(channels ?? {})) {
@@ -1402,6 +1448,41 @@
         }
       }
     }
+  }
+
+  function deliveryOutputFixedValue(field,row) {
+    const multiple = field.type==='multiselect';
+    if (field.options) {
+      const saved = row.fixedOptionKeys ?? row.fixedValue;
+      if (saved === undefined || saved === '' || Array.isArray(saved) && !saved.length) return {};
+      const selected = Array.isArray(saved) ? saved : [saved];
+      const message = '请为「'+field.label+'」选择启用的字段选项。';
+      requireValue((multiple || selected.length===1) && selected.every(value=>text(value)),message);
+      const options = [...new Set(selected.map(value=>{
+        const exact = field.options.find(option=>option.value===value);
+        const aliases = exact ? [] : field.options.filter(option=>option.aliases?.includes(value));
+        requireValue(exact || aliases.length===1,message);
+        return exact || aliases[0];
+      }))];
+      return {fixedValue:multiple ? options.map(option=>option.label) : options[0].label,
+        fixedOptionKeys:options.map(option=>option.value)};
+    }
+    const input = row.fixedValue;
+    requireValue(input===undefined || typeof input==='string' || field.type==='number' && typeof input==='number',
+      '请为「'+field.label+'」填写符合字段类型的下发值。');
+    const value = typeof input==='number' ? String(input) : text(input);
+    if (!value) return {};
+    requireValue(field.type!=='interface','「'+field.label+'」由接口取数，请选择本轮结果。');
+    requireValue(value.length<=500,'指定下发值最多 500 字。');
+    if (field.type==='number') {
+      requireValue(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value) && Number.isFinite(Number(value)),
+        '「'+field.label+'」的指定下发值须为有效数字。');
+      return {fixedValue:Number(value)};
+    }
+    if (field.type==='date' || field.type==='datetime') {
+      return {fixedValue:normalizeConditionValue({type:importTypes[field.type]},'equal',value)};
+    }
+    return {fixedValue:value};
   }
 
   function normalizeDeliveryOutput(fields,context,categoryId,mapping) {
@@ -1419,14 +1500,18 @@
           const field = definitions.find(item=>item.id===row?.fieldId);
           requireValue(field && !targets.has(field.target),'请选择有效且不重复的下发字段，线索编号和门店不可覆盖。');
           targets.add(field.target);
-          requireValue(row.fixedValue===undefined || typeof row.fixedValue==='string','指定下发值须为文本。');
-          const fixedValue = text(row.fixedValue);
-          requireValue(fixedValue.length<=500,'指定下发值最多 500 字。');
           const item = {fieldId:field.id,key:field.key,label:field.label,target:field.target};
-          if (fixedValue) return {...item,fixedValue};
+          const mode = deliveryOutputValueMode(row);
+          requireValue(['fixed','round'].includes(mode),'请选择「'+field.label+'」的取值方式。');
+          if (mode==='fixed') {
+            const fixed = deliveryOutputFixedValue(field,row);
+            requireValue(Object.hasOwn(fixed,'fixedValue'),'请为「'+field.label+'」设置指定下发值。');
+            return {...item,...fixed};
+          }
           if (channel==='manual') return {...item,followupKey:field.followupKey};
-          const source = aiSources.find(option=>option.value===row.sourceId);
-          requireValue(source,'「'+field.label+'」请指定下发值或选择本轮 AI 取数来源。');
+          const sources = aiDeliveryOutputSourcesForField(field,aiSources);
+          const source = sources.find(option=>option.value===(row.sourceId || field.aiDefaultSource));
+          requireValue(source,'请为「'+field.label+'」选择可用的 AI 结果字段。');
           return {...item,sourceId:source.value,sourceLabel:source.label,...(source.supplierId ?
             {sourceSupplierId:source.supplierId,sourceTagName:source.tagName,sourceAliases:source.aliases} : {})};
         })];
@@ -1436,7 +1521,8 @@
 
   function deliveryHandling(template, kind, {defaults = false} = {}) {
     const source = template?.handlingByKind?.[kind] ?? template ?? {};
-    return Object.fromEntries(deliveryHandlingKeys.flatMap(key => Object.hasOwn(source,key) ?
+    const keys = template?.dispatchScope === roundStoreScope ? deliveryHandlingKeys.filter(key=>key!=='deliveryMode') : deliveryHandlingKeys;
+    return Object.fromEntries(keys.flatMap(key => Object.hasOwn(source,key) ?
       [[key,source[key]]] : defaults ? [[key,deliveryHandlingDefaults[key]]] : []));
   }
 
@@ -1447,21 +1533,15 @@
         value && typeof value === 'object' && !Array.isArray(value)), '请核对两类下发办理配置。');
     return Object.fromEntries(deliveryTypes.map(({value,label}) => {
       const handling = {...deliveryHandling(prior,value,{defaults:true}),...deliveryHandling(draft,value)};
-      const {auditEnabled,deliveryTargetType:type,deliveryTargetId:id,deliveryMode:mode} = handling;
+      const {auditEnabled,deliveryTargetType:type,deliveryTargetId:id} = handling;
       const hasAudit = [true,false,'enabled','disabled'].includes(auditEnabled);
       const hasType = deliveryTargetTypes.includes(type);
-      const hasMode = deliveryModes.some(item => item.value === mode);
       const audit = auditEnabled === true || auditEnabled === 'enabled';
       const target = type === 'externalSystem' && text(id) ?
         resolveDeliveryTarget(context,type,text(id),handling.application) : null;
       if (criteria?.[value]?.length) {
         requireValue(hasType,label + '：请选择下发目标类型。');
         requireValue(hasAudit,label + '：请选择是否开启下发审核。');
-        requireValue(hasMode,label + '：请选择 1 发 1 或 1 发多。');
-        requireValue(!(type === 'internalTenant' && context.scope.tenant.organization === '门店' && mode === 'oneToMany'),
-          label + '：门店内部下发仅可选择同品牌总部，请配置 1 发 1。');
-        requireValue(!(type === 'externalSystem' && !audit && mode === 'oneToMany'),
-          label + '：外部系统自动下发请配置 1 发 1。');
         if (type === 'externalSystem') requireValue(target,
           label + '：请选择当前租户可用的下发应用，配置变化后请重新关联。');
       }
@@ -1470,7 +1550,6 @@
       return [value,{
         auditEnabled:hasAudit ? audit : deliveryHandlingDefaults.auditEnabled,
         deliveryTargetType:hasType ? type : deliveryHandlingDefaults.deliveryTargetType,
-        deliveryMode:hasMode ? mode : deliveryHandlingDefaults.deliveryMode,
         ...(target ? {deliveryTargetId:target.id,application:target.application} : {})
       }];
     }));
@@ -1481,8 +1560,8 @@
     if (!required && keys.every(key => !Object.hasOwn(draft,key) && !Object.hasOwn(prior || {},key))) return {};
     const [auditEnabled,type,id] = keys.map(key => Object.hasOwn(draft,key) ? draft[key] : prior?.[key]);
     requireValue(['externalSystem','internalTenant'].includes(type),'请选择下发目标类型。');
-    if (type === 'internalTenant') return {auditEnabled:true,deliveryTargetType:type};
     requireValue([true,false,'enabled','disabled'].includes(auditEnabled),'请选择是否开启下发审核。');
+    if (type === 'internalTenant') return {auditEnabled:auditEnabled === true || auditEnabled === 'enabled',deliveryTargetType:type};
     const snapshot = Object.hasOwn(draft,'application') ? draft.application : prior?.application;
     const target = resolveDeliveryTarget(context,type,text(id),snapshot);
     requireValue(target,'请选择当前租户可用的下发目标。');
@@ -1683,7 +1762,10 @@
       candidate.status = configurationStatus(prior) === 'draft' ? 'draft' : candidate.enabled ? 'enabled' : 'disabled';
       candidate.enabled = candidate.status === 'enabled';
       if (review) candidate.requiresReview = true;
-      if (kind === 'deliveryTemplates') clearDeliveryOutputRequiredFlags(candidate);
+      if (kind === 'deliveryTemplates') {
+        useRoundStoreScope(candidate);
+        clearDeliveryOutputRequiredFlags(candidate);
+      }
       if (kind === 'nurtureTemplates') {
         const usedIds = new Set();
         for (const template of book.nurtureTemplates) visitStrategies(template.rules,node => usedIds.add(node.id));
@@ -1735,7 +1817,10 @@
           if (Object.hasOwn(draft,key)) saved[key] = copy(draft[key]);
           else if (prior && Object.hasOwn(prior,key)) saved[key] = copy(prior[key]);
         }
-        if (kind === 'deliveryTemplates') clearDeliveryOutputRequiredFlags(saved);
+        if (kind === 'deliveryTemplates') {
+          useRoundStoreScope(saved);
+          clearDeliveryOutputRequiredFlags(saved);
+        }
         if (prior) prior.isCurrent = false;
         book[kind].push(saved);
         state.skynetConfig = book;
@@ -1762,7 +1847,6 @@
       }
       if (kind === 'deliveryTemplates') {
         const criteria = draft.criteria === undefined ? prior?.criteria : draft.criteria;
-        const modes = criteria === undefined ? legacyDeliveryModes : deliveryModes;
         const aiCriteria = draft.aiCriteria === undefined ? prior?.aiCriteria : draft.aiCriteria;
         if (criteria !== undefined || aiCriteria !== undefined) saved.criteria = deliveryCriteria(criteria ?? defaultDeliveryCriteria(),actual,categoryId);
         if (aiCriteria !== undefined) saved.aiCriteria = deliveryCriteria(aiCriteria,actual,categoryId,true);
@@ -1771,20 +1855,10 @@
           saved.handlingByKind = saveDeliveryHandling(actual,draft,prior,combined);
         } else {
           const routing = deliveryRouting(actual,draft,prior,requireDeliveryRouting);
-          const selectedMode = Object.hasOwn(draft,'deliveryMode') ? draft.deliveryMode : prior?.deliveryMode;
-          if (requireDeliveryRouting || selectedMode !== undefined) {
-            requireValue(deliveryModes.some(mode => mode.value === selectedMode),'请选择 1 发 1 或 1 发多。');
-            requireValue(!(routing.deliveryTargetType === 'internalTenant' &&
-              actual.scope.tenant.organization === '门店' && selectedMode === 'oneToMany'),
-            '门店内部下发仅可选择同品牌总部，请配置 1 发 1。');
-            saved.deliveryMode = selectedMode;
-          }
           Object.assign(saved,routing);
         }
-        Object.assign(saved,{
-          modes:modes.map(mode => mode.value),
-          mapping:deliveryMapping({...draft,mapping:draft.mapping ?? prior?.mapping})
-        });
+        useRoundStoreScope(saved);
+        saved.mapping=deliveryMapping({...draft,mapping:draft.mapping ?? prior?.mapping});
         const output = draft.fieldsByChannel ?? prior?.fieldsByChannel;
         if (output !== undefined) saved.fieldsByChannel = normalizeDeliveryOutput(output,actual,categoryId,saved.mapping);
       }
@@ -1867,9 +1941,9 @@
     cleaningRoutes,sameNumberBases,sameNumberActions,manualAssignmentStrategies,manualAssignmentFilters,
     defaultRequiredFields,intakeFields,intakeFieldProfile,ruleForEditing,ruleForFlowEditing,
     historySources,historyLookupFields,defaultExternalQuery,
-    deliveryActions,deliveryTypes,deliveryConditionFields,deliveryRuleFieldsFor,aiDeliveryRuleFieldsFor,aiDeliveryOptions,aiDeliveryTagKey,aiCentralTagKey,aiDeliveryStatusKey,aiDurationKey,aiDurationOperators,durationSeconds,matchAiDeliveryDuration,deliveryModes,legacyDeliveryModes,defaultDeliveryCriteria,validateDeliveryRule,
+    deliveryActions,deliveryTypes,deliveryConditionFields,deliveryRuleFieldsFor,aiDeliveryRuleFieldsFor,aiDeliveryOptions,aiDeliveryTagKey,aiCentralTagKey,aiDeliveryStatusKey,aiIntentLevelKey,aiLeadStatusKey,aiDurationKey,aiDurationOperators,durationSeconds,matchAiDeliveryDuration,deliveryModes,legacyDeliveryModes,defaultDeliveryCriteria,validateDeliveryRule,
     deliveryHandling,isDeliveryTemplateConfigured,deliveryTargetOptions,resolveDeliveryTarget,defaultDeliveryMapping,
-    deliveryOutputFieldsFor,aiDeliveryOutputSources,
+    deliveryOutputFieldsFor,aiDeliveryOutputSources,aiDeliveryOutputSourcesForField,deliveryOutputValueMode,
     mappingFields:intakeFields,matches,matchRule
   });
 })();

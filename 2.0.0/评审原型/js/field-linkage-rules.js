@@ -150,7 +150,8 @@
       return copy(cached);
     } catch (error) {return {...failure(error?.message || '当前填写字段目录无法复核。'),categories:[]};}
   }
-  const modeGroups=Object.freeze(['ai','human']);
+  const modeGroups=Object.freeze(['human']);
+  const storedModes=Object.freeze(['ai','human']);
   const modeLabels=Object.freeze({ai:'AI 外呼',human:'人工外呼/预外呼'});
   function modeFor(value) {
     if (typeof value!=='string') return '';
@@ -190,7 +191,7 @@
     return '';
   }
   function modeConfig(rule,mode) {
-    const group=modeFor(mode);if (!group || !object(rule)) return null;
+    const group=modeFor(mode);if (group!=='human' || !object(rule)) return null;
     if (Object.hasOwn(rule,'modeConfigs')) return object(rule.modeConfigs) && object(rule.modeConfigs[group]) ? copy(rule.modeConfigs[group]) : null;
     const savedGroup=Object.hasOwn(rule,'callModeGroup') ? modeFor(rule.callModeGroup) : 'human';
     return savedGroup===group ? branchValues(rule) : null;
@@ -200,20 +201,17 @@
     const projected={...copy(rule),...config,callModeGroup:group};delete projected.modeConfigs;return projected;
   }
   function normalizedModeConfigs(rule) {
-    if (Object.hasOwn(rule,'modeConfigs') && (!object(rule.modeConfigs) || Object.keys(rule.modeConfigs).some(mode=>!modeGroups.includes(mode)))) {
+    const grouped=Object.hasOwn(rule,'modeConfigs');
+    if (grouped && (!object(rule.modeConfigs) || Object.keys(rule.modeConfigs).some(mode=>!storedModes.includes(mode)))) {
       return {error:'请选择有效的呼叫方式配置。'};
     }
     const explicitMode=Object.hasOwn(rule,'callModeGroup') ? modeFor(rule.callModeGroup) : 'human';
-    if (!Object.hasOwn(rule,'modeConfigs') && !explicitMode) return {error:'请选择有效的呼叫方式配置。'};
-    const values=Object.hasOwn(rule,'modeConfigs') ? rule.modeConfigs : {[explicitMode]:branchValues(rule)};
-    const modeConfigs={ai:null,human:null};
-    for (const group of modeGroups) {
-      const value=values[group];if (emptyModeConfig(value)) continue;
-      const error=branchShape(value);if (error) return {error:modeLabels[group]+'：'+error};
-      modeConfigs[group]=branchValues(value);
+    if (!grouped && explicitMode!=='human' || grouped && !emptyModeConfig(rule.modeConfigs.ai)) {
+      return {error:'填写联动仅用于人工外呼/预外呼。'};
     }
-    if (!modeGroups.some(group=>modeConfigs[group])) return {error:'请至少完整配置 AI 外呼或人工外呼/预外呼其中一边。'};
-    return {modeConfigs};
+    const value=grouped ? rule.modeConfigs.human : branchValues(rule);
+    const error=branchShape(value);
+    return error ? {error:'请完整配置人工外呼/预外呼的联动规则。'+error} : {modeConfigs:{human:branchValues(value)}};
   }
   function ruleShape(rule) {
     if (!object(rule) || Object.hasOwn(rule,'assignmentRuleId') && (!text(rule.assignmentRuleId) || rule.assignmentRuleId!==text(rule.assignmentRuleId)) ||
@@ -221,14 +219,14 @@
       return '规则名称、适用范围或启用状态填写不完整。';
     }
     if (Object.hasOwn(rule,'modeConfigs')) {
-      if (!object(rule.modeConfigs) || Object.keys(rule.modeConfigs).some(mode=>!modeGroups.includes(mode)) ||
-          !modeGroups.some(mode=>rule.modeConfigs[mode]!=null)) return '请至少完整配置一种呼叫方式。';
-      for (const mode of modeGroups) if (rule.modeConfigs[mode]!=null) {
+      if (!object(rule.modeConfigs) || Object.keys(rule.modeConfigs).some(mode=>!storedModes.includes(mode)) ||
+          !storedModes.some(mode=>rule.modeConfigs[mode]!=null)) return '请至少完整配置一种呼叫方式。';
+      for (const mode of storedModes) if (rule.modeConfigs[mode]!=null) {
         const error=branchShape(rule.modeConfigs[mode]);if(error)return modeLabels[mode]+'：'+error;
       }
       return '';
     }
-    if (Object.hasOwn(rule,'callModeGroup') && !modeGroups.includes(rule.callModeGroup)) return '规则的呼叫方式无法核对。';
+    if (Object.hasOwn(rule,'callModeGroup') && !storedModes.includes(rule.callModeGroup)) return '规则的呼叫方式无法核对。';
     return branchShape(rule);
   }
   function referenceErrors(rule,fields) {
@@ -346,7 +344,7 @@
         ...(index<0?{createdAt:new Date().toISOString()}:Object.hasOwn(rules[index],'createdAt')?{createdAt:rules[index].createdAt}:{}),
         updatedAt:new Date().toISOString(),updatedBy:context.account.id};
       const issue=ruleShape(rule);if(issue)return failure(issue);
-      const errors=modeGroups.flatMap(mode=>{const selected=projectRule(rule,mode);return selected ? referenceErrors(selected,assignment.fields).map(error=>modeLabels[mode]+'：'+error) : [];});
+      const errors=referenceErrors(projectRule(rule,'human'),assignment.fields);
       if(errors.length)return failure(unique(errors).join(' '));
       if(index<0)rules.push(rule);else rules[index]=rule;
     } else {
@@ -355,6 +353,7 @@
       if(operation==='remove') rules.splice(index,1);
       else {
         if(typeof input.enabled!=='boolean')return failure('请选择启用或停用。');
+        if(input.enabled && !modeConfig(rules[index],'human'))return failure('启用前须配置人工外呼/预外呼的联动规则。');
         rule={...rules[index],enabled:input.enabled,updatedAt:new Date().toISOString(),updatedBy:context.account.id};rules[index]=rule;
       }
     }
@@ -362,10 +361,10 @@
       const errors=[];
       const assignment=catalog.assignmentRules.find(row=>row.id===rule.assignmentRuleId);
       if (!assignment || assignment.categoryId!==rule.categoryId) errors.push('请先为此联动规则绑定有效的分配规则。');
-      else for (const mode of modeGroups) {
+      else {
         const selected=rules.filter(row=>row.enabled && row.assignmentRuleId===rule.assignmentRuleId && row.categoryId===rule.categoryId)
-          .map(row=>projectRule(row,mode)).filter(Boolean);
-        errors.push(...staticErrors(assignment.fields,selected).map(error=>modeLabels[mode]+'：'+error));
+          .map(row=>projectRule(row,'human')).filter(Boolean);
+        errors.push(...staticErrors(assignment.fields,selected));
       }
       if(errors.length)return failure(unique(errors).join(' '));
     }
@@ -465,8 +464,10 @@
   function execution({context=window.DSession?.context?.(),categoryId,assignmentRuleId,assignmentRuleVersion,callMode,fields=[],values={},snapshot}={},applyPrefill=true) {
     const scope=scopeFor(context);
     if(!scope)return failure('当前账号、租户或品牌无法核对。');
+    const mode=modeFor(callMode);
+    if(mode==='ai')return {ok:true,values:copy(values),constraints:{},changes:[],matchedRuleIds:[],errors:[]};
     if(!text(categoryId))return failure('当前二级分类标识无法核对。');
-    const assignmentId=text(assignmentRuleId),assignmentVersion=text(assignmentRuleVersion),mode=modeFor(callMode);
+    const assignmentId=text(assignmentRuleId),assignmentVersion=text(assignmentRuleVersion);
     let rules,revision,legacySnapshot=false,legacyModeSnapshot=false;
     if(snapshot!==undefined) {
       if(!object(snapshot) || snapshot.version!==VERSION || snapshot.tenantId!==scope.tenantId || snapshot.brandId!==scope.brandId ||
@@ -477,9 +478,9 @@
       legacyModeSnapshot=!Object.hasOwn(snapshot,'callModeGroup');
       if (legacyModeSnapshot) {
         if (mode!=='human' || snapshot.rules.some(rule=>Object.hasOwn(rule,'modeConfigs') || Object.hasOwn(rule,'callModeGroup'))) {
-          return failure('原次联动快照的呼叫方式无法核对，历史人工规则不能用于 AI 外呼。');
+          return failure('原次联动快照的呼叫方式与当前任务不一致。');
         }
-      } else if (snapshot.callModeGroup!==mode || !['ai','human',''].includes(snapshot.callModeGroup) ||
+      } else if (snapshot.callModeGroup!==mode || !['human',''].includes(snapshot.callModeGroup) ||
           !mode && snapshot.rules.length || snapshot.rules.some(rule=>Object.hasOwn(rule,'modeConfigs') || rule.callModeGroup!==mode)) {
         return failure('原次填写联动快照的呼叫方式与当前任务不一致。');
       }
@@ -525,7 +526,7 @@
   }
   const evaluate=input=>execution(input);
   function validate(input={}) {
-    const result=execution(input,false);if(!result.ok)return result;
+    const result=execution(input,false);if(!result.ok || !result.snapshot)return result;
     const refs=referencedFields(result.snapshot.rules);
     const fields=normalizeFields((Array.isArray(input.fields)?input.fields:[]).filter(field=>refs.has(text(field?.id || field?.fieldId)))).fields,errors=[];
     for(const field of fields) {

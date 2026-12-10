@@ -237,9 +237,8 @@
         };
     }
 
-    function displayedDecision(entry,id) {
+    function displayedDecision(entry,id,latest=latestFollowup(entry.options.frame.contentWindow,id)) {
         const w=entry.options.frame.contentWindow;
-        const latest=latestFollowup(w,id);
         const rows=records(tenantOf(entry));
         if (latest) {
             const item=rows.find(row=>row.kind==="followup" && row.recordId===id && row.segment===segmentOf(latest));
@@ -251,6 +250,102 @@
             (w.CloudCallData?.calls || []).some(call=>call.callId===item.id &&
                 call.tenantId===tenantOf(entry) && call.processingStatus==="已完成"));
         return candidates.at(-1);
+    }
+
+    function readListEvidence(read) {
+        try { return read(); } catch (_) { return undefined; }
+    }
+
+    function nativeImportFacts(row,tenant,brandId) {
+        const snapshot=row.originalImportSnapshot;
+        const origin=[snapshot?.review21Intake,row.review21Intake].find(item=>
+            item?.provenanceVerified===true && item.tenant===tenant && (!item.brandId || item.brandId===brandId));
+        const entry=snapshot?.entrySource || row.entrySource;
+        const channel=entry?.importChannel==="MANUAL" ? "手工导入" : entry?.importChannel==="API" ? "接口导入" : "";
+        const taskLabels={AI:"AI 任务入口",PREDICTIVE:"预外呼任务入口"};
+        const entryLabel=entry?.kind==="CATEGORY" ? "业务分类入口" :
+            entry?.kind==="TASK" ? taskLabels[entry.method] || "任务入口" : "";
+        const source=origin?.source || (channel && entryLabel ? entryLabel+" · "+channel : "");
+        const binding=origin?.assignmentRuleId ? origin : snapshot;
+        const rule=binding?.assignmentRuleId && binding.assignmentRuleName && binding.assignmentRuleVersion ?
+            binding.assignmentRuleName+" · v"+String(binding.assignmentRuleVersion).replace(/^v/i,"") : "";
+        return {source,sourceRef:snapshot?.batchId || row.batchId || origin?.requestId || origin?.requestNo,rule};
+    }
+
+    function nativeVisitFacts(followups) {
+        let latest, latestTime=-Infinity;
+        for (const item of followups) {
+            const timestamp=item.contentSnapshot?.savedAt || item.savedAt;
+            const at=Date.parse(timestamp);
+            if (item.result?.system===true || !Number.isFinite(at) || at<=latestTime) continue;
+            latest=item;
+            latestTime=at;
+        }
+        if (!latest) return {};
+        const snapshot=latest.contentSnapshot;
+        const sourceFields=snapshot?.basis?.fields || latest.basis?.fields;
+        const schema=Array.isArray(sourceFields) ? sourceFields : [];
+        const field=schema.find(item=>[item.id,item.key,item.businessKey].includes("visitResult"));
+        const values=snapshot?.values || latest.result?.values;
+        const savedResult=values?.[field?.id || "visitResult"];
+        const options=Array.isArray(field?.options) ? field.options : [];
+        const choice=options.find(option=>option?.value===savedResult || option?.id===savedResult);
+        const summary=latest.result?.summary;
+        const result=choice?.label || (typeof savedResult==="string" && savedResult) ||
+            (typeof summary==="string" && summary!=="本次跟进内容已保存" ? summary : "");
+        return {visitAt:snapshot?.savedAt || latest.savedAt,visitResult:result};
+    }
+
+    function readBusinessListFacts(w,pageRows,batchId) {
+        const frame=w?.frameElement;
+        const context=window.DSession?.context();
+        const batchPage=window.DApp?.currentPage() === "PAGE-2204";
+        const entry={options:{frame,context,id:batchPage?"PAGE-2204":"PAGE-2226"}};
+        const facts=new Map();
+        if (!frame || context?.scope.kind!=="tenant" || !current(entry) || !Array.isArray(pageRows)) return facts;
+        const tenant=context.scope.id;
+        const brandId=context.scope.tenant?.brandId;
+        if (batchPage) {
+            if (typeof batchId!=="string" || !batchId.trim() || frame.contentWindow!==w ||
+                w.RouteRuntime?.snapshot?.()?.key!=="customer-tasks") return facts;
+            const result=readListEvidence(()=>w.BusinessFlowStore?.batches?.());
+            if (result?.status!=="success" || !Array.isArray(result.data)) return facts;
+            const matches=result.data.filter(batch=>batch?.batchId===batchId&&batch.tenantId===tenant&&
+                (!batch.brandId||batch.brandId===brandId));
+            if (matches.length!==1) return facts;
+        }
+        const allowed=[];
+        for (const item of pageRows) {
+            if (!item?.recordId || item.listSample || item.ownerTenantId!==tenant || facts.has(item.recordId)) continue;
+            const row=readListEvidence(()=>detailFor(entry,item.recordId));
+            if (!row || row.brandId && row.brandId!==brandId || batchPage && row.batchId!==batchId) continue;
+            allowed.push(row);
+            facts.set(row.recordId,{});
+        }
+        const linked=batchPage ? undefined :
+            readListEvidence(()=>window.DReview21InlineIntake?.businessTaskFacts(w,allowed.map(row=>row.recordId)));
+        for (const row of allowed) {
+            const id=row.recordId;
+            const followups=(readListEvidence(()=>recordedFollowups(w,id)) || [])
+                .filter(item=>!item.tenantId || item.tenantId===tenant);
+            const latest=followups.slice().sort((a,b)=>dateOf(a)-dateOf(b)).at(-1);
+            const handoff=readListEvidence(()=>displayedDecision(entry,id,latest || null));
+            const imported=readListEvidence(()=>nativeImportFacts(row,tenant,brandId)) || {};
+            const visit=readListEvidence(()=>nativeVisitFacts(followups)) || {};
+            const task=linked?.get?.(id);
+            facts.set(id,{
+                source:task?.source || imported.source,
+                sourceRef:task?.source ? task.sourceRef : imported.sourceRef,
+                rule:task?.rule || imported.rule,
+                status:task?.status || row.workState?.label,
+                statusDetail:task?.status ? task.statusDetail : row.workState?.reason || row.workState?.nextActionLabel,
+                ...(task?.visitAt ? {visitAt:task.visitAt,visitResult:task.visitResult} : visit),
+                delivery:task?.delivery || handoff?.status,
+                deliveryDetail:task?.delivery ? task.deliveryDetail : handoff?.status &&
+                    ["结果交接",handoff.destination].filter(Boolean).join(" · ")
+            });
+        }
+        return current(entry) ? facts : new Map();
     }
 
     function updateReceipt(entry,row,item,value) {
@@ -492,6 +587,7 @@
             ["原请求编号",row.requestId],["原培育任务",row.taskId],["原轮次",row.roundId],
             ["发送租户",row.senderTenantName || row.senderTenantId],
             ["下发目标类型",skynetDeliveryTargetTypes[row.target.type]],["具体下发目标",row.target.label || row.target.id],
+            ...(row.selectedStores ? [["本接收目标对应的门店",row.selectedStores.map(store=>store.name===store.code?store.code:store.name+"（"+store.code+"）").join("、") || "待核对"]] : []),
             ...(row.application ? [["接收应用",row.application.name || row.application.id],
                 ["应用配置版本",row.application.revision],["外部请求单号",row.externalId]] : []),
             ...(row.storeName ? [["下发门店",row.storeName],["下发门店编码",row.storeCode]] : []),
@@ -680,5 +776,5 @@
         return true;
     }
 
-    window.DReview21InlineHandoff={mount,openSkynetLedger};
+    window.DReview21InlineHandoff={mount,openSkynetLedger,readBusinessListFacts};
 })();

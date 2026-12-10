@@ -166,7 +166,10 @@
         if (!latestRecord) return;
         before = structuredClone(latestState);
         const resume = structuredClone(latestRecord.ratingEvaluation?.resume || null);
-        const schema = window.DReview21DccFollowupFields.taskForm(latestRecord,job.native,DSession.context());
+        const currentContext = DSession.context();
+        const originalSchema = window.DReview21DccFollowupFields.taskForm(latestRecord,job.native,currentContext);
+        const schema = window.DSkynetIntake?.usesRoundIntentStores?.(latestState,currentContext,latestRecord)
+          ? window.DIntentStoreIdentity.formSchema(originalSchema) : originalSchema;
         const options = choices(schema);
         const visit = latestRecord.followupHistory?.find(item=>item.visitId===job.request.visitId);
         const output = engine().settle(latestRecord,DSession.context(),{

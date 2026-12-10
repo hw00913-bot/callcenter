@@ -663,8 +663,146 @@
             window.DPredictiveAiHandoff?.refreshCdrLabels();
     });
 
+    // Only scoped, linked call facts. No phone-number joins or visit-as-call fallback.
+    function nurtureReportCalls(state, frame, context, records, seatMode=false) {
+        const tenant=context.scope.id, brandId=context.scope.tenant.brandId;
+        const enterprise=context.scope.tenant.enterpriseId, cloud=frame?.contentWindow;
+        const taskMap=new Map(records.map(row=>[row.taskId,row]));
+        const calls=new Map();
+        const nativeMetrics=cloud?.CloudReportMetrics;
+        const add=(row,native=false)=>{
+            if((row?.tenantId||row?.tenant)!==tenant||row.brandId!==brandId||
+                native&&(!enterprise||row.enterpriseId!==enterprise||row.direction==='呼入'))return;
+            const task=taskMap.get(row.taskId);
+            const rounds=task?.skynet?.completedRounds||[];
+            if(!task||!row.roundId||!row.callId||
+                !(row.roundId===task.roundId||row.roundId===task.skynet?.roundId||row.roundId===task.skynet?.lastRound?.roundId||
+                    rounds.some(r=>r.roundId===row.roundId)))return;
+            const mode=window.DSkynetIntake.nurtureMethod(row.callMode||row.callType);
+            const ai=mode==='AI 外呼';
+            if(ai){
+                // Transfer is another stage of the same predictive call, not an independent AI dial.
+                if(seatMode||row.predictiveParentCallId||row.predictiveCallId||row.direction==='呼入')return;
+            }else if(mode!=='人工外呼'&&mode!=='预外呼')return;
+            const state=native?nativeMetrics?.state(row):null;
+            const providerAt=native&&row.alictiCdr!=null?nativeMetrics?.callTime(row):null;
+            const at=ai?(row.callAt||row.startedAt||row.startTime):native?
+                (row.alictiCdr!=null?(Number.isFinite(providerAt)?new Date(providerAt).toISOString():''):
+                    row.ringingAt||row.startedAt||row.telephony?.startedAt):row.callAt||row.startedAt;
+            if(!Number.isFinite(window.DWorkbenchFollowupHistory.stamp(at)))return;
+            const domain=row.statusDomain||row.rawStatusDomain||'DCC_LOCAL_LABEL';
+            const aiStatus=ai?String(row.rawStatusCode??row.aiCallStatus??row.callStatus??row.status??'').trim():'';
+            const normalized=ai?cloud?.DFlowNormalizeStatus?.('DCC_LOCAL_LABEL',domain,aiStatus):null;
+            const label=normalized?.state==='KNOWN'?normalized.value:domain==='DCC_LOCAL_LABEL'?aiStatus:'';
+            const aiConnected=['已接通','接通','已接听','ANSWERED'].includes(label)?true:
+                ['伪接通','无人接听','未接听','未接通','未应答','NO_ANSWER','占线','拒接','关机','无法接通','空号'].includes(label)?false:
+                !aiStatus&&typeof row.connected==='boolean'?row.connected:null;
+            const connected=ai?aiConnected:native&&row.alictiCdr!=null?state?.answered:
+                state?.answered??(typeof row.connected==='boolean'?row.connected:
+                ['接通','已接通','已接听','ANSWERED'].includes(row.contact)?true:
+                ['未接通','未接听','未应答','无人接听','NO_ANSWER'].includes(row.contact)?false:null);
+            const key=JSON.stringify([row.taskId,row.roundId,row.callId]);
+            const prior=calls.get(key);
+            if(prior&&prior.mode!==mode){prior.conflict=true;return;}
+            const actorEvidence=(row.seatId||row.agentRecordId||row.agentIdentityId||row.contactCenterIdentityId)&&row.accountId;
+            const accountId=typeof actorEvidence==='string'?actorEvidence:'';
+            const actorName=row.seatName||row.agentName||accountId;
+            const rawTalk=native?nativeMetrics?.humanSeconds?.(row):row.talkSeconds;
+            const talkSeconds=Number.isFinite(rawTalk)&&rawTalk>=0?rawTalk:null;
+            if(!prior)calls.set(key,{taskId:row.taskId,roundId:row.roundId,callId:row.callId,mode,at,
+                connected:connected??null,accountId,actorName,talkSeconds});
+            else {
+                if(prior.connected!=null&&connected!=null&&prior.connected!==connected){prior.connected=null;prior.answerConflict=true;}
+                else if(prior.connected==null&&!prior.answerConflict&&connected!=null)prior.connected=connected;
+                if(prior.accountId&&accountId&&prior.accountId!==accountId){prior.accountId='';prior.actorName='';prior.actorConflict=true;}
+                else if(!prior.accountId&&!prior.actorConflict&&accountId){prior.accountId=accountId;prior.actorName=actorName;}
+                if(prior.talkSeconds!==null&&talkSeconds!==null&&prior.talkSeconds!==talkSeconds){prior.talkSeconds=null;prior.talkConflict=true;}
+                else if(prior.talkSeconds===null&&!prior.talkConflict)prior.talkSeconds=talkSeconds;
+            }
+        };
+        for(const row of state?.qualityCallAttempts||[])add(row);
+        for(const row of state?.callRecords||[])add(row);
+        for(const row of cloud?.CloudCallData?.calls||[])add(row,true);
+        const origins=new Map((state?.skynetReceipts||[]).filter(row=>row.tenant===tenant&&row.brandId===brandId).map(row=>[row.id,row]));
+        return [...calls.values()].filter(row=>!row.conflict&&(!seatMode||isAdmin(context)||row.accountId===context.account.id)).map(row=>{
+            if(!seatMode)return {taskId:row.taskId,roundId:row.roundId,callId:row.callId,mode:row.mode,at:row.at,connected:row.connected};
+            const task=taskMap.get(row.taskId);
+            return {taskId:row.taskId,roundId:row.roundId,callId:row.callId,mode:row.mode,at:row.at,connected:row.connected,
+                accountId:row.accountId,actorName:row.accountId?row.actorName||row.accountId:'办理人未确认',talkSeconds:row.connected===true?row.talkSeconds:null,
+                categoryId:task.categoryId||task.categoryContext||'__unknown__',categoryLabel:task.category||task.categoryId||task.categoryContext||'分类未记录',
+                ruleId:task.skynet.assignmentRuleId||'',ruleName:task.skynet.assignmentRuleName||task.skynet.assignmentRuleId||'',
+                batch:origins.get(task.skynet.intakeId)?.importBatchId||''};
+        });
+    }
+
+    async function readNurtureReportState({includeCalls=false,seatReport=false}={}) {
+        const initial=context();
+        const authorized=c=>allowedScope(c)&&tenantRoles.has(role(c))&&DSession.allowed('PAGE-2226',c);
+        if(!authorized(initial))return null;
+        const brandId=initial.scope.tenant.brandId, tenant=scopeKey(initial), initialRole=role(initial);
+        let frame=getCloudFrame();
+        if(identity(frame?.contentWindow?.DNativeContext?.context)!==identity(initial)){
+            await DModuleHost.prepareIntegration();
+            frame=getCloudFrame();
+        }
+        const now=context();
+        if(!authorized(now)||identity(now)!==identity(initial)||now.scope.tenant.brandId!==brandId||role(now)!==initialRole||
+            identity(frame?.contentWindow?.DNativeContext?.context)!==identity(now))return null;
+        const current=readReviewBytes(localStorage.getItem(readPrefix+tenant));
+        if(current!==null&&(current?.tenant!==tenant||!Array.isArray(current.records)))throw Error('培育记录无法读取');
+        if(current)removeRetiredDemoState(current);
+        const {rows}=nativeSeats(now,frame);
+        const inTenant=row=>row.tenant===tenant&&row.brandId===brandId;
+        const owned=new Set(rows.filter(seat=>seat.enabled&&seat.bindingState==='已关联'&&seat.accountId===now.account.id).map(seat=>seat.id));
+        const tenantTasks=(current?.records||[]).filter(row=>inTenant(row)&&row.taskId&&window.DSkynetIntake?.isTask(row));
+        const records=tenantTasks.filter(row=>isAdmin(now)||owned.has(row.ownerId));
+        const ids=new Set(records.map(row=>row.taskId));
+        const originIds=new Set(records.map(row=>row.skynet.intakeId).filter(Boolean));
+        const tenantReceipts=(current?.skynetReceipts||[]).filter(inTenant);
+        const receipts=tenantReceipts.flatMap(row=>{
+            const origin=originIds.has(row.id), cold=ids.has(row.coldTransfer?.fromTaskId);
+            return origin||cold?[{id:row.id,tenant,brandId,
+                ...(origin?{receivedAt:row.receivedAt,importBatchId:row.importBatchId,
+                    entryRoute:(row.trace||[]).find(step=>step.nodeId==='nurturePolicy'&&step.branch==='matched')?.action,
+                    entryStatus:(row.trace||[]).find(step=>step.nodeId==='nurturePolicy'&&step.branch==='matched')?.actual?.['任务状态'],
+                    entryRoundId:(row.trace||[]).find(step=>step.nodeId==='nurtureTask'&&step.branch==='created')?.actual?.['关联轮次']}:{}),
+                ...(cold?{coldTransfer:{fromTaskId:row.coldTransfer.fromTaskId}}:{})}]:[];
+        });
+        // Historical work does not broaden record access after a reassignment.
+        // Expose only the actor's round metadata, not notes, customer fields or a link into the task.
+        const originById=new Map(tenantReceipts.map(row=>[row.id,row]));
+        const callById=new Map((current?.qualityCallAttempts||[]).filter(call=>call.tenantId===tenant&&call.brandId===brandId&&call.sourceType==='workbench').map(call=>[call.callId,call]));
+        const workRounds=[];
+        for(const task of new Map(tenantTasks.map(item=>[item.taskId,item])).values()){
+            const {skynet}=task, intake=originById.get(skynet.intakeId);
+            const saved=new Map([...(skynet.completedRounds||[]),skynet.lastRound].filter(r=>r?.roundId).map(r=>[r.roundId,r]));
+            const visits=(task.followupHistory||[]).filter(v=>!v.taskId||v.taskId===task.taskId);
+            for(const r of saved.values()){
+                const visit=visits.filter(v=>v.roundId===r.roundId&&(!r.visitId||v.visitId===r.visitId)).at(-1);
+                const method=DSkynetIntake.nurtureMethod(r.callMethod||visit?.callMode||visit?.callType);
+                if(!['人工外呼','预外呼','企微培育'].includes(method))continue;
+                const call=callById.get(visit?.qualityCallId);
+                const verified=call?.taskId===task.taskId&&call?.roundId===r.roundId&&call?.seatId===visit?.seat?call:null;
+                const savedActor=visit?.operatorAccountId, callActor=verified?.accountId;
+                const accountId=savedActor&&callActor&&savedActor!==callActor?'':savedActor||callActor||'';
+                if(!isAdmin(now)&&(!accountId||accountId!==now.account.id))continue;
+                workRounds.push({taskId:task.taskId,roundId:r.roundId,num:r.number||visit?.roundNumber,method:method||'方式未记录',
+                    at:r.at||visit?.at||visit?.date,accountId,actorName:accountId?
+                        visit?.operatorName||verified?.seatName||accountId:'办理人未确认',
+                    started:task.createdAt||intake?.receivedAt,categoryId:task.categoryId||task.categoryContext||'__unknown__',
+                    categoryLabel:task.category||task.categoryId||task.categoryContext||'分类未记录',
+                    ruleId:skynet.assignmentRuleId||'',ruleName:skynet.assignmentRuleName||skynet.assignmentRuleId||'',
+                    batch:intake?.importBatchId||''});
+            }
+        }
+        const taskCalls=includeCalls?nurtureReportCalls(current,frame,now,records):[];
+        return {records,seats:isAdmin(now)?rows:rows.filter(row=>owned.has(row.id)),receipts,workRounds,
+            calledTaskIds:includeCalls?[...new Set(taskCalls.map(call=>call.taskId))]:undefined,
+            calls:includeCalls&&seatReport?nurtureReportCalls(current,frame,now,tenantTasks,true):taskCalls};
+    }
+
     window.DReview21={openSection,
-        context, isAdmin, allowedScope, canUseWorkbench,isLatest,saveFailure,reclaimStorage,predictiveCallbackRows,
+        context, readNurtureReportState, isAdmin, allowedScope, canUseWorkbench,isLatest,saveFailure,reclaimStorage,predictiveCallbackRows,
         async ensureState({reload = false} = {}) {
             const c=context(); if (!allowedScope(c)) return null;
             let frame=getCloudFrame();

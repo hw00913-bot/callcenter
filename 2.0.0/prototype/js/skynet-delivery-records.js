@@ -43,6 +43,14 @@
       return Object.fromEntries(keys.flatMap(key=>typeof source[key]==='string' ? [[key,source[key]]] : []));
     }
 
+    function targetStoreDetails(delivery,target) {
+      if (delivery.dispatchScope!=='roundIntentStores') return undefined;
+      const stores=new Map((Array.isArray(delivery.stores)?delivery.stores:[]).filter(store=>typeof store?.id==='string' && store.id)
+        .map(store=>[store.id,store.name || store.id]));
+      const codes=Array.isArray(target?.storeCodes) ? target.storeCodes : (Array.isArray(target?.stores)?target.stores:[]).map(store=>store?.id);
+      return [...new Set(codes)].filter(code=>stores.has(code)).map(code=>({code,name:stores.get(code)}));
+    }
+
     // Project only committed sends so a failed source save cannot create an incoming record.
     function outgoing(scope, peers, incomingOnly = false, state = readCommittedState(scope.id), records = state?.records) {
       if (!state) return [];
@@ -67,12 +75,14 @@
             : !incomingOnly && target.type === 'externalSystem' && typeof target.id === 'string' && target.id ?
               {id:target.id,label:target.label || application?.name || target.id} : null;
           if (!destination) return [];
+          const selectedStores=targetStoreDetails(delivery,target);
           const reference = targets.length > 1 ? originalReference + '/to/' + encodeURIComponent(target.id) : originalReference;
           return [{
             id:'DL-' + reference,requestId:'REQ-' + reference,taskId:task.taskId,roundId:delivery.roundId,
             batchId,leadCode:task.localLeadCode || task.originalKey,
             templateId:delivery.templateId,templateName:delivery.templateName,templateVersion:delivery.templateVersion,
             trigger:delivery.trigger,typeLabel:delivery.typeLabel,modeLabel:delivery.modeLabel,
+            ...(selectedStores ? {selectedStores} : {}),
             ...(delivery.directStore ? {storeName:delivery.directStore.name,storeCode:delivery.directStore.id} :
               storeMatch?.storeCode ? {storeName:storeMatch.storeName || storeMatch.store?.name || '',storeCode:storeMatch.storeCode} : {}),
             target:{id:destination.id,label:target.label || destination.name || destination.label,type:target.type,
@@ -179,12 +189,59 @@
 
         const rows = outgoing(scope,deliveryPeers('outgoing'),false,state,[task]).map(row => {
           const {status,attempt,receiptId} = result(row);
-          return {target:row.target,application:row.application,externalId:row.externalId,requestId:row.requestId,status,attempt,receiptId};
+          return {target:row.target,application:row.application,externalId:row.externalId,requestId:row.requestId,status,attempt,receiptId,
+            ...(row.selectedStores ? {selectedStores:row.selectedStores} : {})};
         });
         return {rows};
       } catch (_) {
         return {rows:[],error:'当前任务的下发凭据暂时无法读取，请刷新结果。'};
       }
+    }
+
+    // Task report follows current ownership. Seat report returns only historical actor-scoped receipt facts.
+    async function nurtureReportRows({forSeat=false}={}) {
+      const read=window.DReview21?.readNurtureReportState;
+      const initial=DSession.context();
+      const snapshot=await read?.();
+      const current=DSession.context();
+      if(!snapshot||current?.account.id!==initial?.account.id||current?.scope.id!==initial?.scope.id||
+          current?.scope.tenant?.brandId!==initial?.scope.tenant?.brandId||
+          DSession.roleKey(current)!==DSession.roleKey(initial))return null;
+      let state={skynetReceipts:snapshot.receipts},records=snapshot.records;
+      const metadata=new Map(),brandId=current.scope.tenant.brandId;
+      if(forSeat){
+        const committed=readCommittedState(current.scope.id);
+        if(!committed||!Array.isArray(committed.records))return committed?null:[];
+        const origins=new Map((committed.skynetReceipts||[]).filter(r=>r.tenant===current.scope.id&&r.brandId===brandId).map(r=>[r.id,r]));
+        records=[...new Map(committed.records.filter(t=>t.tenant===current.scope.id&&t.brandId===brandId&&t.taskId&&
+          t.skynet?.delivery?.trigger==='manual').map(t=>[t.taskId,t])).values()].filter(task=>{
+          const {skynet}=task,{delivery}=skynet;
+          const review=delivery.review?.taskId===task.taskId&&delivery.review.roundId===delivery.roundId&&
+            delivery.review.status==='approved'&&delivery.review.submittedSeatId?delivery.review:null;
+          const manual=delivery.operatorSeatId?delivery.operatorAccountId:'';
+          const accountId=manual&&review?.submittedBy&&manual!==review.submittedBy?'':manual||review?.submittedBy||'';
+          if(!DReview21.isAdmin(current)&&accountId!==current.account.id)return false;
+          metadata.set(task.taskId,{accountId,actorName:accountId?delivery.operatorName||review?.submittedByName||accountId:'办理人未确认',
+            categoryId:task.categoryId||task.categoryContext||'__unknown__',categoryLabel:task.category||task.categoryId||task.categoryContext||'分类未记录',
+            ruleId:skynet.assignmentRuleId||'',ruleName:skynet.assignmentRuleName||skynet.assignmentRuleId||'',
+            batch:origins.get(skynet.intakeId)?.importBatchId||''});
+          return true;
+        });
+        state=committed;
+      }
+      return outgoing(current.scope,deliveryPeers('outgoing'),false,state,records).map(row=>{
+        let outcome;
+        try{outcome=result(row);}catch(_){outcome={status:'unverifiable',scenarioCalls:[]};}
+        const {status,resultAt,scenarioCalls}=outcome;
+        const failures=new Map((scenarioCalls||[]).filter(event=>event.requestId===row.requestId&&
+          event.taskId===row.taskId&&event.roundId===row.roundId&&event.operation==='外部下发回执'&&event.status==='failed'&&event.callId&&event.at)
+          .map(event=>[event.callId,event.at]));
+        if(status==='failed'&&resultAt&&![...failures.values()].includes(resultAt))failures.set(row.requestId+':'+resultAt,resultAt);
+        return {id:row.id,requestId:row.requestId,taskId:row.taskId,roundId:row.roundId,target:row.target.label,
+          targetKey:row.target.type+':'+row.target.id,sentAt:row.sentAt,status,resultAt,failures:[...failures.values()],
+          ...(row.selectedStores && !forSeat ? {selectedStores:row.selectedStores} : {}),
+          ...(forSeat?metadata.get(row.taskId):{})};
+      });
     }
 
     function actionRow(direction, id, type) {
@@ -288,6 +345,7 @@
         const handoff = {deliveryId:row.id,receiptId:row.receiptId,requestId:row.requestId,
           senderTenantId:row.senderTenantId,senderTenantName:row.senderTenantName,
           senderTaskId:row.taskId,senderRoundId:row.roundId,
+          ...(row.selectedStores ? {selectedStores:structuredClone(row.selectedStores)} : {}),
           ...(row.storeMatch ? {storeMatch:JSON.parse(JSON.stringify(row.storeMatch))} : {}),
           ...(row.additionalReceiver ? {additionalReceiver:true} : {})};
         const output = commitTask(state,(draft,nativeWindow) =>
@@ -357,7 +415,7 @@
       } catch (_) { /* The task cleanup is already committed. */ }
     }
 
-    return Object.freeze({canView:direction => Boolean(authority(direction)),canAct,list,forResponsibleSeat,statusLabel,
+    return Object.freeze({canView:direction => Boolean(authority(direction)),canAct,list,forResponsibleSeat,statusLabel,nurtureReportRows,targetStoreDetails,
       accept,taskOptions,createTask,simulateExternal,retryExternal,discardDemoEvidence});
   }
 

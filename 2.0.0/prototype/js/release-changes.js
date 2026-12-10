@@ -3,7 +3,7 @@
 
   const tabs = [...document.querySelectorAll('.review-view-tabs [role="tab"]')];
   const workspace = document.getElementById('workspace');
-  const views = ['prototype', 'changes', 'ownership', 'flow'];
+  const views = ['prototype', 'changes', 'ownership', 'flow', 'rules'];
   const panels = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')));
   const prototypeLayers = [workspace, document.getElementById('dialog-root'), document.getElementById('toast-root')];
   const search = document.getElementById('release-search');

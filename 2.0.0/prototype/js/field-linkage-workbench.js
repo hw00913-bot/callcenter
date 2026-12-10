@@ -105,6 +105,7 @@
       ...assignmentScope(record),callMode:callModeOf(record,source),fields:schema.fields || [],values:values(schema.fields,source),...(snapshot ? {snapshot} : {})};
   }
   function validate(record,schema,source,context=window.DSession?.context?.(),snapshot) {
+    if (callModeOf(record,source)==='AI 外呼') return {ok:true};
     try {
       if (!window.DFieldLinkageRules?.validate) return {ok:false,errors:['字段联动模块尚未就绪，请刷新后重试。']};
       return window.DFieldLinkageRules.validate(inputFor(record,schema,source,context,snapshot));
@@ -246,6 +247,7 @@
   }
   function bind(form,{record,schema,context=()=>window.DSession?.context?.(),onChange}={}) {
     const prior=sessions.get(form);
+    if (!prior && callModeOf(record)==='AI 外呼') return null;
     const current=typeof context==='function' ? context() : context;
     if (prior) {
       if (prior.identity!==signature(current) || prior.sourceIdentity!==formScope(record,schema)) {

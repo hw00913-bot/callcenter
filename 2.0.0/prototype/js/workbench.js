@@ -44,6 +44,7 @@
   const missedResults = ["稍后回拨", "下次回访", "短信跟进", "无人接下发", "休眠失联"];
   let selectedRecordId = "";
   let selectedTaskId = "";
+  let reportTaskFocus;
 
   function ownSeat(state) {
     return state.seats.find((seat) => seat.id === state.seatId && seat.tenant === state.tenant);
@@ -80,16 +81,17 @@
       {newCount:null,followCount:null};
   }
 
-  function seatCapacity(state, seat, additional = 1, {newAssignment = true} = {}) {
+  function seatCapacity(state, seat, additional = 1, {newAssignment = true, dayScheduleOnly = false} = {}) {
     if (!seat || seat.enabled === false) return "坐席当前不可接单";
     if (seat.bindingState && seat.bindingState !== "已关联") return seat.bindingState;
-    if (state.schedules?.[seat.id]?.[state.today] === "休息") return "今日休息";
     const shift = state.schedules?.[seat.id]?.[state.today];
+    if (shift === "休息") return "今日休息";
+    if (dayScheduleOnly && !shift) return "今日未排班";
     const calendar = window.DReview21Schedule;
-    const hours = calendar ? calendar.shiftHours(state,shift) :
+    const hours = calendar ? calendar.shiftHours(state,shift,state.today) :
       {早班:['09:00','18:00'],中班:['12:00','21:00'],晚班:['14:00','23:00']}[shift];
     if (shift && !hours) return "班次配置待核对";
-    if (hours) {
+    if (hours && !dayScheduleOnly) {
       const now = new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());
       if (now < hours[0] || now >= hours[1]) return "当前不在班次时段";
       const pause=calendar?.shiftBreak(state,shift);
@@ -532,8 +534,11 @@
   }
 
   function taskFormConfig(record, root) {
-    if (record.callState && record.roundId && record.followupSchema?.roundId === record.roundId) return record.followupSchema;
-    return window.DReview21DccFollowupFields.taskForm(record,root?.ownerDocument?.defaultView,DSession.context());
+    const context=DSession.context();
+    const schema=record.callState && record.roundId && record.followupSchema?.roundId===record.roundId ?
+      record.followupSchema : window.DReview21DccFollowupFields.taskForm(record,root?.ownerDocument?.defaultView,context);
+    if (!window.DSkynetIntake?.usesRoundIntentStores?.(window.DReview21?.state?.(),context,record)) return schema;
+    return window.DIntentStoreIdentity.formSchema(schema);
   }
 
   function visitDefinitions(config) {
@@ -829,6 +834,9 @@
     const freshRound = editable && !savedDraft;
     const details = freshRound ? {...defaults,...(record.skynet?{intentLevel:undefined}:{}),contactStatus:undefined} : defaults;
     const options = freshRound ? {...selectedOptions,...(record.skynet?{intentLevel:undefined}:{}),contactStatus:undefined} : selectedOptions;
+    if(freshRound)window.DReview21DccFollowupFields?.clearPreviousIntentLevel?.(config,details,options);
+    if(freshRound && window.DSkynetIntake?.usesRoundIntentStores?.(window.DReview21?.state?.(),DSession.context(),record))
+      window.DIntentStoreIdentity.clearPreviousStores(config,details,options);
     const standard = new Set(["contactStatus","visitResult","nextVisitTime","visitDesc"]);
     const more = [...definitions].filter(([key]) => !standard.has(key));
     const previous = record.followupHistory?.at(-1);
@@ -883,7 +891,22 @@
   }
 
   function deliveryModeLabel(delivery) {
+    if (delivery.dispatchScope==='roundIntentStores') return '';
     return delivery.modeLabel || window.DSkynetConfig?.deliveryModes?.find(mode => mode.value === delivery.mode)?.label;
+  }
+
+  function roundStoreLabel(store) {
+    const code=store.code || store.id || '';
+    const name=store.name || store.label || code;
+    return code && code!==name ? name+'（'+code+'）' : name;
+  }
+
+  function roundActionLabel(preview,rejected) {
+    if (preview?.stage==='empty') return '确认意向门店';
+    if (preview?.stage==='blocked' && preview.correctionAllowed) return '核对问题门店';
+    if (preview?.stage==='blocked') return '核对下发事项';
+    if (preview?.auditEnabled) return rejected?'重新提交审核':'提交下发审核';
+    return '核验并提交下发';
   }
 
   function deliveryResultsMarkup(results,ui) {
@@ -924,27 +947,32 @@
     const context = DSession.context();
     const sent = delivery.status === "已下发";
     const automatic = delivery.trigger === "automatic";
+    const roundScoped = delivery.dispatchScope === 'roundIntentStores';
     const heading = sent ? "下发结果" : "下发办理";
     const results = sent ? window.DSkynetDeliveryRecords?.forResponsibleSeat?.(record.taskId,delivery.roundId) : null;
     const status = sent && delivery.simulated ?
       (results?.rows.length ? "已提交（模拟）" : automatic ? "已自动下发（模拟）" : "已下发（模拟）") :
       delivery.status;
-    const available = !automatic && flow.canDispatchDelivery(state,context,record);
+    const available = (roundScoped || !automatic) && flow.canDispatchDelivery(state,context,record);
     const needsReview = available && flow.deliveryReviewRequired(state,context,record);
+    const roundPlan = roundScoped && available ? flow.r18Preview(state,context,record) : null;
     const review = delivery.review;
     const submitted = review?.status === "pending" || review?.status === "approved";
     const recipients = (delivery.targets || (submitted ? review.targets : []))?.filter(item=>item.type==="internalTenant")
       .map(item => item.label || item.id).filter(Boolean) || [];
     const target = recipients.length ? "内部租户 · " + recipients.join("、") :
       !sent && delivery.targetType === "internalTenant" ? "内部租户 · 按门店与组织关系匹配" : deliveryTargetName(delivery.target);
-    const matched = !sent && delivery.status === '待下发' && delivery.targetType === 'internalTenant' ?
+    const matched = !roundScoped && !sent && delivery.status === '待下发' && delivery.targetType === 'internalTenant' ?
       flow.internalDeliveryMatch?.(state,context,record) : null;
     const modeLabel = deliveryModeLabel(delivery);
-    const unavailableReason = delivery.status === "待下发" && !available
+    const unavailableReason = ["待下发","下发待确认","下发待核对"].includes(delivery.status) && !available
       ? flow.deliveryTargetWarning?.(state,context,record) || record.waitReason || "请核对当前坐席权限或下发模板版本。"
       : "";
     const meta = [delivery.templateName, delivery.templateVersion && "v" + delivery.templateVersion].filter(Boolean).join(" ");
-    const stores = delivery.stores?.map(store => store.name || store.id).filter(Boolean).join("、");
+    const storeRecords = roundScoped && submitted ? review.stores || delivery.stores : roundPlan?.stores || delivery.stores;
+    const stores = storeRecords?.map(store=>roundScoped?roundStoreLabel(store):store.name||store.id).filter(Boolean).join("、");
+    const roundTargets=roundPlan?.targets?.map(deliveryTargetName).join('、');
+    const pendingReason=roundScoped && !sent && !submitted ? roundPlan?.reason || record.waitReason : '';
     const sentTime = delivery.sentAt && displayTime(delivery.sentAt);
     const leadRows = (delivery.leads || []).map(lead => `<tr>
       <td>${lead.kind === "derived" ? "派生" : "原生"}</td>
@@ -954,11 +982,12 @@
       <h3>${heading} <span class="tag">${e(status)}</span></h3>
       ${meta ? `<p class="wb-meta">下发模板 ${e(meta)}</p>` : ""}
       ${delivery.typeLabel ? `<p class="wb-meta">下发类型 ${e(delivery.typeLabel)}</p>` : ""}
-      ${target ? `<p class="wb-meta" data-wb-delivery-target>下发目标 ${e(target)}</p>` : ""}
+      ${roundTargets || target ? `<p class="wb-meta" data-wb-delivery-target>下发目标 ${e(roundTargets || target)}</p>` : ""}
       ${internalMatchMarkup(matched,ui)}
       ${modeLabel && (!automatic || modeLabel !== "自动下发") ? `<p class="wb-meta">下发方式 ${e(modeLabel)}</p>` : ""}
       ${stores ? `<p class="wb-meta">下发门店 ${e(stores)}</p>` :
         !target && delivery.targetLabel ? `<p class="wb-meta">意向门店 ${e(delivery.targetLabel)}</p>` : ""}
+      ${pendingReason ? `<p class="notice" data-wb-round-delivery-reason>${e(pendingReason)}</p>` : ""}
       ${automatic ? '<p class="wb-meta">下发触发 系统自动</p>' :
         delivery.operatorName ? `<p class="wb-meta">下发坐席 ${e(delivery.operatorName)}</p>` : ""}
       ${review?.status === "pending" ? '<p class="notice" data-wb-awaiting-delivery-review>已提交本租户管理员审核，通过后下发。</p>' : ""}
@@ -973,8 +1002,8 @@
         <div data-wb-delivery-result-list aria-live="polite">${deliveryResultsMarkup(results,ui)}</div>
       </section>` : ""}
       ${unavailableReason ? `<p class="wb-meta">${e(unavailableReason)}</p>` : ""}
-      ${available ? `<div class="wb-actions"><button type="button" class="button primary" data-wb-action="open-delivery" data-record="${e(record.id)}">${needsReview ? (review?.status === "rejected" ? "重新提交审核" : "提交下发审核") : "下发"}</button>
-        ${delivery.targetType==='internalTenant' && context.scope.tenant.organization==='总部' ? `<button type="button" class="button secondary" data-wb-correct-intent-store="${e(record.id)}">补录/核对意向门店</button>` : ''}</div>` : ""}
+      ${available ? `<div class="wb-actions"><button type="button" class="button primary" data-wb-action="open-delivery" data-record="${e(record.id)}">${roundScoped ? roundActionLabel(roundPlan,review?.status==='rejected') : needsReview ? (review?.status === "rejected" ? "重新提交审核" : "提交下发审核") : "下发"}</button>
+        ${!roundScoped && delivery.targetType==='internalTenant' && context.scope.tenant.organization==='总部' ? `<button type="button" class="button secondary" data-wb-correct-intent-store="${e(record.id)}">补录/核对意向门店</button>` : ''}</div>` : ""}
     </section>`;
   }
 
@@ -998,7 +1027,15 @@
     if (wecom.stage !== "completion") return null;
     const settings = window.DSkynetConfig;
     const intent = settings.roundFields.find(field=>field.key === "round.intentLevel");
-    const lead = settings.intakeFieldProfile(DSession.context(),record.categoryId).fields.find(field=>field.key === "leadStatus");
+    const context = DSession.context();
+    const lead = settings.intakeFieldProfile(context,record.categoryId).fields.find(field=>field.key === "leadStatus");
+    const choices=window.DSkynetIntake?.usesRoundIntentStores?.(window.DReview21?.state?.(),context,record) ?
+      window.DIntentStoreIdentity.candidatesSet(context,record) : null;
+    const multi=choices?.field?.type==='multiselect';
+    const reportedStores=choices?.status==='available' ? `<label>本轮意向门店（${multi?'可多选':'单选'}）
+      <select name="roundStoreValues"${multi?' multiple':''}>${multi?'':'<option value="">回包未提供</option>'}
+      ${choices.rows.map(row=>`<option value="${e(row.value)}">${e(roundStoreLabel(row.store))}</option>`).join('')}</select></label>
+      <input type="hidden" name="roundStoreSignature" value="${e(choices.signature)}">` : '';
     const select = (name,label,field) => field?.options?.length ? `<label>${label}<select name="${name}">
       <option value="">回包未提供</option>${field.options.map(({value,label}) => `<option value="${e(value)}">${e(label)}</option>`).join("")}
       </select></label>` : "";
@@ -1006,6 +1043,7 @@
       <label class="wb-wide">本轮回访结果<input name="result" maxlength="100" required placeholder="填写与策略条件对应的回访结果"></label>
       ${select("intentLevel","本轮意向等级",intent)}
       ${select("leadStatus","本轮线索状态",lead)}
+      ${reportedStores}
       <label class="wb-wide">回访小结<textarea name="note" maxlength="1000" rows="2"></textarea></label>
     </fieldset>`};
   }
@@ -1190,7 +1228,7 @@
     if (record.callState === "active") return "following";
     if (record.callState === "requested") return record.callContact === "未接听" ? "followed" : "pendingFollowup";
     if (record.callState === "aftercall") return "followed";
-    if (status === "待下发") return "pendingDelivery";
+    if (["待下发","下发待确认","下发待核对"].includes(status)) return "pendingDelivery";
     if (status === "待下发审核" || taskEnded(record)) return "followed";
     if (nurturePending(record) && record.skynet.processing?.followupRoundId) return "followed";
     if (nurtureHandoff(record) && record.taskStatus !== "待预外呼") return "following";
@@ -1236,6 +1274,33 @@
     view.keyword = "";
     if (view.queue === "pendingFollowup" && view.followupFilter !== "all" &&
         view.followupFilter !== followupFilterFor(record,today)) view.followupFilter = "all";
+  }
+
+  function visibleInWorkbenchMode(record,mode) {
+    if (!mode) return true;
+    const queue = dccQueue(record);
+    if (mode === predictive && queue === "pendingFollowup") return false;
+    if (isEntryDelivery(record)) return true;
+    const executionMode = dccExecutionMode(record,queue);
+    return executionMode === mode || ![manual,predictive].includes(executionMode) &&
+      ["待下发","下发待确认","下发待核对","待下发审核","已下发"].includes(deliveryStatus(record));
+  }
+
+  function openReportTask(taskId,roundId) {
+    const context = DSession.context();
+    const state = window.DReview21.state({reload:true});
+    if (!state || !DSession.allowed("PAGE-2202",context) || !window.DReview21.canUseWorkbench(context)) return false;
+    const seat = ownSeat(state);
+    if (!seat?.enabled || seat.bindingState !== "已关联" || seat.accountId !== context.account.id) return false;
+    const tasks = state.records.filter(record=>record.ownerId===seat.id && record.tenant===state.tenant &&
+      record.brandId===context.scope.tenant.brandId && record.taskStatus!==incoming && visibleInScope(record));
+    const record = tasks.find(item=>item.taskId===taskId && item.roundId===roundId);
+    const mode = state.seatModes?.[seat.id] || "";
+    if (!record || !visibleInWorkbenchMode(record,mode) || tasks.some(item=>item!==record && inCall(item))) return false;
+    reportTaskFocus = {recordId:record.id,taskId,roundId,accountId:context.account.id,tenant:record.tenant,brandId:record.brandId};
+    const opened = DApp.openPage("PAGE-2202",{nativeOptions:{workspaceTab:"outbound"}});
+    if (!opened) reportTaskFocus = undefined;
+    return opened;
   }
 
   function dccTaskList(state, records, selected, ui) {
@@ -1361,6 +1426,9 @@
     const details = draft ? draft.details || {} : {...record.visitDetails};
     const options = draft ? draft.options || {} : {...record.visitOptionValues};
     if (!draft) {
+      window.DReview21DccFollowupFields?.clearPreviousIntentLevel?.(config,details,options);
+      if(window.DSkynetIntake?.usesRoundIntentStores?.(window.DReview21?.state?.(),DSession.context(),record))
+        window.DIntentStoreIdentity.clearPreviousStores(config,details,options);
       delete details.contactStatus;
       delete options.contactStatus;
       if (record.skynet) {
@@ -1650,15 +1718,7 @@
     const allTasks = seat ? state.records.filter(record => record.tenant === state.tenant && record.ownerId === seat.id &&
       record.taskId && record.taskStatus !== incoming && visibleInScope(record)) : [];
     const queues = mode === predictive ? dccQueues.slice(1) : dccQueues;
-    const tasks = mode ? allTasks.filter(record => {
-      const queue = dccQueue(record);
-      if (mode === predictive && queue === "pendingFollowup") return false;
-      if (isEntryDelivery(record)) return true;
-      const executionMode = dccExecutionMode(record,queue);
-      // Delivery is a seat action, even when the completed round used a non-seat channel.
-      return executionMode === mode || ![manual,predictive].includes(executionMode) &&
-        ["待下发","待下发审核","已下发"].includes(deliveryStatus(record));
-    }) : allTasks;
+    const tasks = allTasks.filter(record=>visibleInWorkbenchMode(record,mode));
     const view = workbenchView(state);
     if (view.mode !== undefined && view.mode !== mode) {
       view.queue = "";
@@ -1670,6 +1730,14 @@
     const viewWindow = ui.root?.ownerDocument?.defaultView || window;
     view.assistant ??= !viewWindow.matchMedia?.("(max-width: 780px)")?.matches;
     view.today = state.today;
+    if (reportTaskFocus) {
+      const ref = reportTaskFocus;
+      reportTaskFocus = undefined;
+      const addressed = ref.accountId === DSession.context()?.account?.id && tasks.find(record=>
+        record.id===ref.recordId && record.taskId===ref.taskId && record.roundId===ref.roundId &&
+        record.tenant===ref.tenant && record.brandId===ref.brandId);
+      if (addressed) {focusWorkbenchTask(view,addressed,state.today);view.tab="details";}
+    }
     const priorityTask = tasks.find(inCall) || (!view.queue && tasks.find(record => record.callState === "aftercall"));
     if (priorityTask) focusWorkbenchTask(view,priorityTask,state.today);
     let chosen = tasks.find(record => record.id === selectedTaskId);
@@ -1820,6 +1888,64 @@
     dialog.showModal();
   }
 
+  function openRoundStoreDelivery(state,record,dialog,delivery,ui,onSaved) {
+    const flow=window.DSkynetIntake,context=DSession.context(),e=ui.esc;
+    const plan=flow.r18Preview(state,context,record);
+    if (!plan || plan.error) {ui.toast(plan?.error || '当前下发事项无法核对，请刷新后重试。');return;}
+    const confirmStores=plan.confirmationAllowed===true && plan.stage==='empty';
+    const correctStores=plan.correctionAllowed===true && plan.stage==='blocked';
+    const chooseStores=confirmStores || correctStores;
+    const choices=chooseStores ? plan.candidates || [] : [];
+    const inputType=plan.multiple?'checkbox':'radio';
+    const selected=(plan.stores || []).map(roundStoreLabel);
+    const targets=(plan.targets || []).map(deliveryTargetName);
+    const rows=choices.map(option=>{
+      const label=option.store ? roundStoreLabel(option.store) : option.label || option.value;
+      return `<label><input type="${inputType}" name="roundStore" value="${e(option.value)}"> ${e(label)}</label>`;
+    }).join('');
+    const title=roundActionLabel(plan,delivery.review?.status==='rejected');
+    const buttonLabel=correctStores?'保存并重新核验':confirmStores ? (plan.auditEnabled?'确认门店':'确认门店并下发') :
+      plan.stage==='blocked' ? '重新核验' : plan.auditEnabled ? '提交审核' : '核验并下发';
+    const selectionLimit=correctStores ? Number(plan.neededReplacements) : 0;
+    const selectedFields=chooseStores?
+      `${correctStores?`<p class="wb-meta" data-wb-round-locked-stores>保留门店　${e((plan.lockedStores||[]).map(roundStoreLabel).join('、')||'无')}</p>
+        <p class="wb-meta">待核对门店　${e((plan.problemValues||[]).join('、'))}</p>`:''}
+      <fieldset class="wb-delivery-stores" data-wb-round-store-options><legend>${correctStores?'请确认 '+e(selectionLimit)+' 家替代门店':'本次意向门店（'+(plan.multiple?'可多选':'单选')+'）'}</legend>
+      <div class="wb-delivery-options">${rows}</div>${!rows?'<p class="wb-delivery-error">当前没有可确认的门店，请核对本轮字段配置与可用选项。</p>':''}</fieldset>`:
+      `<p class="wb-meta" data-wb-round-selected-stores>本轮意向门店　${e(selected.join('、') || '尚无可核对门店')}</p>`;
+    dialog.innerHTML=`<form class="wb-form" data-wb-round-delivery>
+      <h3>${e(title)}</h3><p class="wb-meta">${e(record.taskId)} · ${e(delivery.roundId)}</p>
+      ${plan.reason?`<p class="notice" data-wb-round-delivery-reason>${e(plan.reason)}</p>`:''}
+      ${selectedFields}
+      ${targets.length?`<p class="wb-meta" data-wb-delivery-target>接收目标　${e(targets.join('、'))}</p>`:''}
+      <p class="wb-delivery-error" role="alert" hidden></p>
+      <div class="wb-actions"><button type="button" class="button secondary" data-wb-cancel-delivery>取消</button>
+      <button type="submit" class="button primary" data-wb-confirm-delivery${chooseStores || plan.stage==='empty'?' disabled':''}>${e(buttonLabel)}</button></div></form>`;
+    const form=dialog.querySelector('form'),submit=form.querySelector('[data-wb-confirm-delivery]'),error=form.querySelector('[role="alert"]');
+    const values=()=>Array.from(form.querySelectorAll('[name="roundStore"]:checked'),control=>control.value);
+    form.querySelector('[data-wb-cancel-delivery]').onclick=()=>dialog.close();
+    form.onchange=()=>{
+      if(chooseStores)submit.disabled=correctStores?values().length!==selectionLimit:!values().length;
+    };
+    form.onsubmit=event=>{
+      event.preventDefault();
+      if(submit.disabled || ui.canSave?.()===false)return;
+      submit.disabled=true;
+      const input={expectedSignature:plan.signature};
+      if(chooseStores)input.values=values();
+      const saved=flow.r18Resume(state,DSession.context(),record,input);
+      if(!saved?.ok){
+        error.textContent=saved?.error || saved?.reason || '本轮事项未更新，请重新打开核对。';
+        error.hidden=false;submit.disabled=false;return;
+      }
+      dialog.close();onSaved();
+      const updated=saved.delivery?.status || deliveryState(record)?.status;
+      ui.toast(updated==='已下发'?'已提交下发（模拟）':updated==='待下发审核'?'下发申请已提交审核':
+        updated==='待下发'?'门店已确认，可提交下发审核':saved.delivery?.reason || record.waitReason || '本轮下发事项已更新');
+    };
+    dialog.showModal();
+  }
+
   function openDeliveryDialog(state,record,root,ui,onSent) {
     const flow = window.DSkynetIntake;
     const dialog = root.querySelector("[data-wb-delivery-dialog]");
@@ -1827,6 +1953,7 @@
     if (!dialog || dialog.open || !flow.canDispatchDelivery(state,context,record)) return;
     const delivery = deliveryState(record);
     if (delivery.directStore) return openDirectDeliveryDialog(state,record,dialog,delivery,ui,onSent);
+    if (delivery.dispatchScope==='roundIntentStores') return openRoundStoreDelivery(state,record,dialog,delivery,ui,onSent);
     const needsReview = flow.deliveryReviewRequired(state,context,record);
     const mode = delivery.mode || "oneToOne";
     const modeLabel = deliveryModeLabel({...delivery,mode});
@@ -2431,7 +2558,8 @@
           record.callState = "active";
           record.callMode = predictive;
           record.callContact = "已接通";
-          record.callTiming = {startedAt:Date.now()};
+          const acceptedAt=Date.now();
+          record.callTiming = {startedAt:acceptedAt,connectedAt:acceptedAt};
           record.roundId = record.skynet?.roundNumber ? record.skynet.roundId : record.taskId + '-' + Date.now();
           record.followupSchema = {...taskFormConfig(record,root),roundId:record.roundId};
           countContinued(state, record, seat);
@@ -2524,9 +2652,10 @@
           ui.save(wasRedial ? "重拨未实际拨出，可继续填写本轮回访" : "本次未实际拨出，可重新发起",
             () => Object.assign(record,previous));
         } else if (action === "connected" && record.callState === "active" && record.callMode === manual && !normalContact(record)) {
-          const previous = {callContact:record.callContact,followupDraft:record.followupDraft};
+          const previous = {callContact:record.callContact,callTiming:record.callTiming,followupDraft:record.followupDraft};
           storeDraft(record,formDraft(record));
           record.callContact = "已接通";
+          if(record.callTiming?.startedAt)record.callTiming={...record.callTiming,connectedAt:Date.now()};
           ui.save("已确认接通，可智能填单", () => Object.assign(record,previous));
         } else if ((action === "end-connected" || action === "end-missed" && !normalContact(record)) && record.callState === "active") {
           const previous = {callState:record.callState,callContact:record.callContact,callTiming:record.callTiming,
@@ -2624,6 +2753,9 @@
         taskId,roundId,visitId,action:isProgress ? "progress" : formAction,nativeWindow,
         ...application,
         ...(isProgress ? {callbackId:progressCallbackId} : {}),
+        ...(!isProgress && formAction==='complete' && payload.has('roundStoreSignature') ? {
+          roundStoreValues:payload.getAll('roundStoreValues').filter(Boolean),
+          roundStoreSignature:payload.get('roundStoreSignature')} : {}),
         outcome:payload.get("outcome"),friendAdded:payload.has("friendAdded"),
         result:payload.get("result"),intentLevel:payload.get("intentLevel"),leadStatus:payload.get("leadStatus"),note:payload.get("note")
       });
@@ -2733,6 +2865,7 @@
       }
       const previous = {...record};
       const previousCalls = state.qualityCallAttempts;
+      const previousReceipts = state.skynetReceipts;
       const previousSelection = {queue:view.queue,followupFilter:view.followupFilter,keyword:view.keyword};
       const previousTaskId = selectedTaskId;
       const beforeTransfer = decision?.action === "转冷线索" ? structuredClone(state) : null;
@@ -2746,6 +2879,7 @@
           for (const key of Object.keys(record)) if (!Object.hasOwn(previous,key)) delete record[key];
           Object.assign(record,previous);
           state.qualityCallAttempts = previousCalls;
+          state.skynetReceipts = previousReceipts;
         }
         const restored = state.records.find(item => item.id === record.id);
         if (restored) visitDrafts.set(restored,draft);
@@ -2778,8 +2912,17 @@
           .map(control => [control.dataset.wbDetail,control.dataset.wbFieldLabel]);
         const selectedStore = window.DIntentStoreIdentity?.capture(DSession.context(),record,formSchema,
           {roundId:record.roundId,options:draft.options,details:draft.details});
+        const storeSet=window.DSkynetIntake?.usesRoundIntentStores?.(state,DSession.context(),record) ?
+          window.DIntentStoreIdentity.captureSet(DSession.context(),record,formSchema,{...draft,taskId:record.taskId}) : null;
+        const intentLevelSnapshot=window.DReview21DccFollowupFields?.captureIntentLevel?.(record,formSchema,draft);
+        const profileSummaryBinding=window.DCustomerFollowupSummary?.capture(record,formSchema,draft);
         record.followupHistory.push({taskId:record.taskId,roundId:record.roundId,roundNumber:record.skynet?.roundNumber,visitId,factsVersion,
-          date:state.today,seat:seat.id,contact:record.callContact,result,note,nextAt,details,options:structuredClone(draft.options),detailFields,
+          ...(storeSet?{intentStoreSetState:{version:2,status:storeSet.status,reason:storeSet.reason||''},
+            ...(storeSet.snapshot?{intentStoreSet:structuredClone(storeSet.snapshot)}:{})}:{}),
+          ...(intentLevelSnapshot?{intentLevelSnapshot}:{}),
+          ...(profileSummaryBinding?{profileSummaryBinding}:{}),
+          date:state.today,seat:seat.id,operatorAccountId:DSession.context()?.account.id||null,operatorName:seat.name,
+          contact:record.callContact,result,note,nextAt,details,options:structuredClone(draft.options),detailFields,
           intentStoreIdentityState:{version:1,status:selectedStore?.status || 'unavailable',
             ...(selectedStore?.status==='available'?{}:{reason:selectedStore?.reason || '门店来源核对服务未就绪，请重新确认本轮意向门店。'})},
           ...(selectedStore?.status === 'available' && selectedStore.snapshot ? {intentStoreIdentity:structuredClone(selectedStore.snapshot)} : {}),
@@ -2826,7 +2969,9 @@
       const automaticDelivery = record.skynet?.delivery?.trigger === "automatic" && record.skynet.delivery.simulated;
       const message = window.DLeadRatingWorkbench?.pending(record) ? "回访已保存，命中评级规则，正在异步结算。" : outcome?.warning || (automaticDelivery ? "回访已提交，已记录自动下发模拟结果" :
         outcome?.status === "待处理" ? "回访已提交，培育策略待处理" :
-        outcome?.status === "待下发" ? "本轮已完成，等待手动下发" : outcome?.coldTransfer ? "培育已结束，线索已转入冷线索分配规则" :
+        outcome?.status === "下发待确认" ? "回访已保存，本轮已进入下发待确认" :
+        outcome?.status === "下发待核对" ? "回访已保存，请核对本轮下发事项" :
+        outcome?.status === "待下发" ? (record.skynet?.delivery?.dispatchScope==='roundIntentStores' ? "回访已保存，本轮下发等待提审" : "本轮已完成，等待手动下发") : outcome?.coldTransfer ? "培育已结束，线索已转入冷线索分配规则" :
         outcome?.status === "已结束" ? "回访已提交，培育已结束" :
         nurtureHandoff(record) ? "回访已提交，任务进入「" + record.taskStatus + "」" :
         nextAt ? "回访已提交，下次跟进已安排" :
@@ -2848,6 +2993,8 @@
     }
   }
   window.DReview21Workbench = {seatCapacity, seatUsage, seatLoginMode, assign:newTaskAssignment, release, countContinued, progress,
-    phoneKey,contactBusy,contactWaitReason,followupFields,stopWecomReminderCheck,
+    phoneKey,contactBusy,contactWaitReason,followupFields,stopWecomReminderCheck,openReportTask,
+    hasReportTaskFocus:context=>Boolean(reportTaskFocus && context?.account?.id===reportTaskFocus.accountId &&
+      context.scope?.id===reportTaskFocus.tenant && context.scope?.tenant?.brandId===reportTaskFocus.brandId),
     smartFill:{context:smartFillContext,bind:bindSmartFill,apply:applySmartFill}};
 })();

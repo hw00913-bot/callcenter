@@ -1,12 +1,15 @@
 (() => {
   'use strict';
 
+  const businessRecords = DNav.pages.find(page => page.id === 'PAGE-2226');
+  if (businessRecords) businessRecords.menu = false;
+
   const layout = {
     '坐席工作台': [
       ['培育作业', ['PAGE-2202', 'PAGE-21008', 'PAGE-21015', 'PAGE-21027', 'PAGE-21005']]
     ],
     '业务&客户': [
-      ['线索与客户', ['PAGE-2204', 'PAGE-2226', 'PAGE-2203']],
+      ['线索与客户', ['PAGE-2204', 'PAGE-2203']],
       ['培育与下发', ['PAGE-21011', 'PAGE-21012', 'PAGE-21013']],
       ['业务配置', ['PAGE-2006', 'PAGE-2223', 'PAGE-21025', 'PAGE-21026']]
     ],
@@ -22,6 +25,7 @@
       ['话务资源', ['PAGE-2215', 'PAGE-2216', 'PAGE-2217', 'PAGE-2218']]
     ],
     '报表中心': [
+      ['培育报表', ['PAGE-21028', 'PAGE-21029', 'PAGE-21030']],
       ['AI 外呼报表', ['PAGE-2105', 'PAGE-2106']],
       ['', ['PAGE-2209']]
     ],
@@ -32,7 +36,7 @@
       ['审计与核对', ['PAGE-2222', 'PAGE-2221']]
     ]
   };
-  const parent = {'PAGE-2227':'PAGE-2226', 'PAGE-2225':'PAGE-2202'};
+  const parent = {'PAGE-2226':'PAGE-2204', 'PAGE-2227':'PAGE-2204', 'PAGE-2225':'PAGE-2202'};
   const menuId = id => parent[id] || id;
   const placements = new Map();
   for (const [area,groups] of Object.entries(layout)) {

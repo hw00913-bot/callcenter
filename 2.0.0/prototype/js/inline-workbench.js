@@ -34,6 +34,11 @@
     const sameScope = current?.account?.id === native?.account?.id && current?.scope?.id === native?.scope?.id &&
       current?.account?.id === context?.account?.id && current?.scope?.id === context?.scope?.id;
     const outbound = doc.getElementById("seat-tab-outbound");
+    if (id==="PAGE-2202" && !frame.hidden && sameScope && outbound?.getAttribute("aria-selected")==="false" &&
+        session.allowed(id,current) && window.DReview21.canUseWorkbench(current) && window.DReview21Workbench?.hasReportTaskFocus?.(current)) {
+      frame.contentWindow.AgentWorkbench?.setWorkspaceTab?.("outbound");
+      return;
+    }
     const canMount = id === "PAGE-2202" && !frame.hidden && current?.scope?.kind === "tenant" && sameScope &&
       session.allowed(id, current) && window.DReview21.canUseWorkbench(current) &&
       (!outbound || outbound.getAttribute("aria-selected") === "true");

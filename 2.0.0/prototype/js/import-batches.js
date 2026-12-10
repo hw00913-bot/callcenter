@@ -358,7 +358,7 @@
         rules.map(rule=>'<option value="'+esc(rule.id)+'">'+esc((rule.name || rule.id) + ' · v' + rule.version)+'</option>').join('') +
         '</select></label><p class="field-hint">' + (!rules.length ?
           '请先在当前租户为此分类启用可用分配规则，再重新预览；本次不保存名单。' :
-          input.good.length ? '有效行将按选定规则办理。' : '没有有效行，选定分配规则后可记录逐行失败，不保存名单。') + '</p>';
+          input.good.length ? '有效行将按选定规则办理。' : '选定分配规则后，可将未通过的记录保存到本批次的失败列表。') + '</p>';
       const good = input.good.length ? '<section class="r8-import-preview-table"><h3>有效行</h3>' +
         ui.table([{key:'sourceLine',label:'文件行号'},{key:'externalDocumentId',label:input.codeLabel},
           {key:'name',label:'客户称呼'},{key:'phone',label:'客户号码'}],input.good.slice(0,10)) +
@@ -366,7 +366,7 @@
       const errors = input.errors.length ? '<section class="r8-import-preview-table"><h3>未通过的行</h3>' +
         ui.table([{key:'line',label:'文件行号'},{key:'leadCode',label:input.codeLabel},
           {key:'reason',label:'未通过原因'}],input.errors.slice(0,30)) +
-        (input.errors.length > 30 ? '<p class="field-hint">预览前 30 条失败行，全部失败行可在失败日志查询。</p>' : '') + '</section>' : '';
+        (input.errors.length > 30 ? '<p class="field-hint">预览前 30 条失败行。保存后可点击批次的导入失败数查看全部。</p>' : '') + '</section>' : '';
       host.innerHTML = '<section class="r8-import-review-card"><h3 class="r8-import-label">校验结果</h3><p>' +
         esc(input.familyName) + ' / ' + esc(input.categoryName) + ' · ' + esc(input.name) + '</p><p>' + input.good.length +
         ' 条名单已通过校验，' + input.errors.length + ' 条未通过。</p>' + ruleField +
@@ -437,7 +437,7 @@
     const metadata = templateImportMeta;
     const hadSelection = document.querySelector('#customer-import-preview [data-manual-batch-rule]')?.value || '';
     const saveStatus = document.getElementById('customer-import-save-status');
-    let savedCount = 0;
+    let didSave = false;
     templateImportBusy = true;
     updateManualBatchConfirm();
     try {
@@ -448,7 +448,7 @@
         const batch = metadata.pendingBatch.batch;
         const result = commitImportBatchResult(batch,true);
         if (result.status === 'saved') {
-          savedCount = batch.rows.length;
+          didSave = true;
           finishManualBatch(batch,preview,scope);
           return;
         }
@@ -498,24 +498,22 @@
       const {batch} = metadata.pendingBatch;
       const logError = recordManualImportErrors(batch,input,scope);
       if (logError) throw Error('导入失败。' + logError + ' 名单已保留。');
-      if (batch.rows.length) {
-        let result = commitImportBatchResult(batch);
-        if (result.quota && review.reclaimStorage?.(state)) result = commitImportBatchResult(batch);
-        if (result.status === 'unknown') {
-          metadata.unknown = true;
-          throw Error(result.reason);
-        }
-        if (result.status === 'failed') {
-          const logged = parent.DBatchFailureLog?.record(scope,'import',{
-            key:'manual-import/'+batch.id+'/save',requestId:batch.id,reason:result.reason
-          });
-          throw Error('导入失败。' + result.reason + ' 名单已保留。' + (logged?.ok ? '' : ' 失败日志也未保存。'));
-        }
-        savedCount = batch.rows.length;
+      let result = commitImportBatchResult(batch);
+      if (result.quota && review.reclaimStorage?.(state)) result = commitImportBatchResult(batch);
+      if (result.status === 'unknown') {
+        metadata.unknown = true;
+        throw Error(result.reason);
       }
+      if (result.status === 'failed') {
+        const logged = parent.DBatchFailureLog?.record(scope,'import',{
+          key:'manual-import/'+batch.id+'/save',requestId:batch.id,reason:result.reason
+        });
+        throw Error('导入失败。' + result.reason + ' 名单已保留。' + (logged?.ok ? '' : ' 失败记录也未保存。'));
+      }
+      didSave = true;
       finishManualBatch(batch,input,scope);
     } catch (error) {
-      const message = savedCount ? '已保存 '+savedCount+' 条名单，批次列表暂未刷新。' : error.message;
+      const message = didSave ? '批次已保存，列表暂未刷新。' : error.message;
       if (saveStatus) {
         saveStatus.textContent = message;
         saveStatus.hidden = false;
@@ -542,7 +540,7 @@
 
   function finishManualBatch(batch,input,scope) {
     const count = batch.rows.length;
-    if (count) processManualBatch(batch,input,scope);
+    processManualBatch(batch,input,scope);
     templatePreview = null;
     templateImport = false;
     ui.closeLayer('customer-import');
@@ -553,16 +551,16 @@
   function processManualBatch(batch,input,scope) {
     Promise.resolve().then(()=>{
       if (recordManualImportErrors(batch,input,scope,batch.id)) {
-        showToast('名单已导入，失败日志的批次关联暂未保存。','warning');
+        showToast('批次已保存，失败记录暂未关联。','warning');
       }
-      return parent.DReview21InlineIntake.routeManualBatch(batch,batch.assignmentRuleId,window);
+      return batch.rows.length ? parent.DReview21InlineIntake.routeManualBatch(batch,batch.assignmentRuleId,window) : null;
     }).then(result=>{
-      if (!batchPageScope()) return;
-      if (result.error || result.failed) showToast('名单已导入。'+(result.error || '部分名单分配失败，请查看失败日志。'),'warning');
+      if (!result || !batchPageScope()) return;
+      if (result.error || result.failed) showToast('名单已导入。'+(result.error || '部分名单分配失败，请在本批次的名单中核对办理结果。'),'warning');
       else if (result.pending) showToast('部分名单进入待处理，请在导入批次核对去向。','warning');
       else if (result.routed) showToast('已按规则办理 '+result.routed+' 条名单。','success');
       if (RouteRuntime.refreshCurrent) RouteRuntime.refreshCurrent();
-    }).catch(()=>{ if (batchPageScope()) showToast('名单已导入，分配结果暂不可读取。','warning'); });
+    }).catch(()=>{ if (batchPageScope()) showToast('批次已保存，处理结果暂不可读取。','warning'); });
   }
 
   function visibleBatchImportErrors(batch) {
@@ -577,8 +575,9 @@
   }
 
   function manualBatches() {
-    if (!batchPageScope()) return {status:'success', data:[]};
-    const data = visible().filter(isCustomerBatch).map(batch => {
+    const context = batchPageScope();
+    if (!context) return {status:'success', data:[]};
+    const data = visible().filter(batch=>selectableCustomerBatch(batch,context)).map(batch => {
       const list = rows(batch);
       const failed = manager() ? (batch.importFailureCount ?? batch.errors?.length ?? 0) : 0;
       const sourceLabel = batch.manualBatch === true || batch.source === 'manual' ? '手工导入' : '来源未记录';
@@ -589,9 +588,23 @@
     return batchReadError ? {status:'failed', message:batchReadError} : {status:'success', data};
   }
 
+  function historicalManualBatchFailures(id) {
+    if (!batchPageScope() || !manager()) return [];
+    const batch = find(id);
+    return isCustomerBatch(batch) && batch.importFailureCount == null ? visibleBatchImportErrors(batch) : [];
+  }
+
   function isCustomerBatch(batch) {
     return !!batch && (batch.manualBatch === true || batch.source === 'manual' ||
       (!batch.source && !!batch.createdBy && !batch.sourceApplicationId));
+  }
+
+  function selectableCustomerBatch(batch, context) {
+    if (!isCustomerBatch(batch)) return false;
+    if (!window.DBusinessRegulation?.current()) return true;
+    const {id,tenant} = context.scope;
+    return batch.tenantId === id && batch.enterpriseId === tenant.enterpriseId &&
+      (!batch.brandId || batch.brandId === tenant.brandId);
   }
 
   function quotaDay(value) {
@@ -694,7 +707,8 @@
   }
 
   function renderManualBatch(options) {
-    if (!batchPageScope() || !isCustomerBatch(find(options.batchId))) return null;
+    const context = batchPageScope();
+    if (!context || !selectableCustomerBatch(find(options.batchId),context)) return null;
     selectedBatchKey = '';
     selectedMechanism = 'LEGACY';
     return render(options).replace("RouteRuntime.back({fallback:'legacy-customer-tasks'})", 'FourNodeWorkspace.openBatches()');
@@ -772,6 +786,17 @@
       '">查看来件</button>';
   }
 
+  function readManualBatchBusiness(id) {
+    const context = batchPageScope();
+    if (!context) return null;
+    const batch = find(id);
+    if (!selectableCustomerBatch(batch,context)) return null;
+    const visibleRows = rows(batch), routing = manualBatchResults(batch);
+    const {name,businessType,businessTypeLabel,importFields,createdAt,assignmentRuleId,assignmentRuleVersion} = batch;
+    return {name,businessType,businessTypeLabel,importFields,createdAt,assignmentRuleId,assignmentRuleVersion,
+      rows:visibleRows,routing:new Map(visibleRows.map(row=>[row.id,routing.get(row.id)]))};
+  }
+
   function batchList() {
     sync();
     view = 'list';
@@ -779,17 +804,28 @@
     const result = call('batches');
     const manual = root.CustomerTasks.manualBatches();
     const live = (root.parent.DReview21InlineIntake?.readBatchReceipts(root) || []).filter(row=>!row.importBatchId);
-    const imports = rows(result).map(row => ({...row, kind:'batch', sourceLabel:batchSourceLabel(row)}));
+    const imports = rows(result).map(row => ({...row, kind:'batch'}));
     const importedIds = new Set(imports.map(row => row.batchId));
     const all = [...imports, ...rows(manual).filter(row => !importedIds.has(row.batchId)), ...live];
     const categories = new Map(categoryRows().map(row => [row.categoryId, row]));
+    const context = root.DNativeContext?.context;
+    const scope = context?.scope;
+    const business = root.CustomerBusiness;
+    const catalog = scope?.tenant && business?.catalog({
+      tenantId:scope.id, enterpriseId:scope.tenant.enterpriseId, brandId:scope.tenant.brandId
+    });
+    const families = new Map((catalog?.ok ? (catalog.categoryFamilies || []) : []).map(family => [family.id,family.label]));
+    const definitions = new Map((catalog?.ok ? (catalog.rows || []) : []).map(category => [category.id,category]));
+    const intakeFamilies = new Map((root.parent.DSkynetConfig?.categoryTree?.(context) || [])
+      .flatMap(family => family.children.map(category => [category.value,family.label])));
     for (const row of live) {
       if (row.skynet && !categories.has(row.categoryId)) {
         categories.set(row.categoryId, {categoryId:row.categoryId, name:row.categoryName});
       }
     }
-    const sources = [...new Set(all.map(row => row.sourceLabel).filter(Boolean))].sort();
-    if (batchFilters.source && !sources.includes(batchFilters.source)) sources.push(batchFilters.source);
+    const {labels:sourceLabels,options:sources} = root.parent.DReview21InlineIntake?.batchImportSources(root,all) ||
+      {labels:new Map(),options:['手工导入']};
+    if (batchFilters.source && !sources.includes(batchFilters.source)) batchFilters.source = '';
     const filter = batchFilters;
     const dayFormat = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Shanghai', dateStyle:'short'});
     const withinDates = value => {
@@ -801,9 +837,10 @@
     };
     const list = sorted(all.filter(row =>
       (!filter.categoryId || row.categoryId === filter.categoryId) &&
-      (!filter.source || row.sourceLabel === filter.source) && withinDates(row.at) &&
+      (!filter.source || sourceLabels.get(row) === filter.source) && withinDates(row.at) &&
       (!filter.keyword || [row.name, row.batchId, row.originalKey, row.categoryName, row.taskImportSource?.taskName]
-        .some(value => String(value || '').includes(filter.keyword)))), ['at']);
+        .some(value => String(value || '').includes(filter.keyword))))
+      .map(row => ({...row,sourceLabel:sourceLabels.get(row)})), ['at']);
     batchPage = Math.min(Math.max(1, batchPage), Math.ceil(list.length / 10) || 1);
     const filtersHtml = '<div class="filter-panel">' +
       field('批次', '<input id="fnw-batch-keyword" value="' + e(filter.keyword) + '" placeholder="批次名称或来件编号">') +
@@ -814,106 +851,120 @@
       '<input type="date" id="fnw-batch-to" aria-label="截止日期" value="' + e(filter.to) + '"></div>' +
       '<div class="filter-actions">' + button('重置', 'resetBatches') + button('查询', 'queryBatches', [], false, true) + '</div></div>';
 
-    const matchingReceipts = list.filter(row => row.kind === 'receipt' && !row.skynet);
-    const matchingSkynet = list.filter(row => row.skynet);
-    const totals = new Map();
-    for (const row of matchingReceipts) if (row.disposition !== '—') totals.set(row.disposition, (totals.get(row.disposition) || 0) + 1);
-    const existingSummary = matchingReceipts.length ? '<div>实时来件 ' + matchingReceipts.length + ' 条 · ' +
-      ['已接收','未接收','待核对'].map(status => status + ' ' + matchingReceipts.filter(row => row.receiptStatus === status).length).join(' · ') +
-      (totals.size ? '<small class="fnw-secondary">任务去向 · ' + e([...totals].map(([label, count]) => label + ' ' + count).join(' · ')) + '</small>' : '') + '</div>' : '';
-    const skynetSummary = matchingSkynet.length ? '<div>天网来件 ' + matchingSkynet.length + ' 条 · ' +
-      ['处理中','已匹配','已过滤','已结束','仅记录','待匹配','待处理','待下发'].map(status => status + ' ' +
-        matchingSkynet.filter(row => row.receiptStatus === status).length).join(' · ') + '</div>' : '';
-    const receiptSummary = existingSummary || skynetSummary
-      ? '<div class="fnw-batch-summary" role="status">' + existingSummary + skynetSummary + '</div>' : '';
+    const countLabel = value => Number.isSafeInteger(value) && value >= 0 ? e(value + ' 条') : '—';
+    const canReadFailures = root.parent.DBatchFailureLog?.canView(root.parent.DSession?.context());
     const columns = [
-      {key:'name', label:'导入批次／来件', width:'23%', render:(name, row) => '<strong>' + e(name || '未命名批次') + '</strong>' +
+      {key:'name', label:'导入批次', width:'22%', className:'fnw-batch-name', render:(name, row) => '<strong>' + e(name || '未命名批次') + '</strong>' +
         (row.kind === 'receipt' || name === row.batchId ? '' : '<small class="fnw-secondary">' + e(row.batchId) + '</small>')},
-      {key:'categoryName', label:'业务分类', render:(name, row) => e(name || row.categorySnapshot?.name || row.categoryId || '—')},
-      {key:'sourceLabel', label:'导入来源', render:(label, row) => e(label) +
-        (row.kind === 'receipt' ? '<small class="fnw-secondary">' + (row.skynet ? '模拟来件' : '实时来件') + '</small>' :
-          row.kind === 'batch' ? '<small class="fnw-secondary">' + e(batchSceneLabel(row)) + '</small>' : '')},
-      {key:'counts', label:'导入结果', render:(counts, row) => row.kind === 'receipt' ?
-        tag(row.receiptStatus, ['已接收','已匹配'].includes(row.receiptStatus) ? 'success' :
-          ['未接收','已过滤'].includes(row.receiptStatus) ? 'error' : 'warning') :
-        e((counts?.total ?? row.rows?.length) != null ? (counts?.total ?? row.rows.length) + ' 条' : '—') +
-        '<small class="fnw-secondary">' + e(batchCountsLabel(row)) + '</small>'},
-      {key:'disposition', label:'处理去向', render:(label, row) => e(label || (isDirect(row) ? methods[row.directMethod] || '直接跟进' : '—'))},
+      {key:'categoryId', label:'一级分类', render:(id, row) => {
+        const definition = row.categorySnapshot?.categoryDefinition || definitions.get(id);
+        const label = definition && families.get(business?.familyId(definition));
+        return e(label || intakeFamilies.get(id) || '—');
+      }},
+      {key:'categoryName', label:'二级分类', render:(name, row) => e(name || row.categorySnapshot?.name || categories.get(row.categoryId)?.name || '—')},
+      {key:'counts', label:'导入成功', width:'86px', render:counts => countLabel(counts?.success)},
+      {key:'counts', label:'导入失败', width:'86px', render:(counts,row) => {
+        const label = countLabel(counts?.failed);
+        return (canReadFailures || row.kind === 'receipt') && Number.isSafeInteger(counts?.failed) && counts.failed > 0 ?
+          '<button type="button" class="btn-link" title="查看本批次导入失败列表" onclick="' +
+          requestJs('showBatchImportFailures',row.batchId,row.kind,row.receiptSource || '') + '">' + label + '</button>' : label;
+      }},
+      {key:'sourceLabel', label:'导入来源', render:label => e(label || '—')},
       {key:'at', label:'导入时间', width:'158px', render:at => e(time(at))},
       {key:'batchId', label:'操作', width:'108px', className:'action-column', render:(id, row) => '<div class="table-actions"><button type="button" onclick="' +
-        (row.kind === 'receipt' ? requestJs('showBatchReceipt', id, row.receiptSource) :
-          requestJs(row.kind === 'manual' ? 'showManualBatch' : 'showBatch', id)) + '">' + (row.kind === 'receipt' ? '查看来件' : '查看名单') + '</button></div>'}
+        requestJs('openBatchBusinessList',row.kind,id,row.receiptSource || '') + '">查看名单</button></div>'}
     ];
     const offset = (batchPage - 1) * 10;
     const actions = root.CustomerTasks.canImportManualBatch() ? '<button type="button" class="btn btn-primary" onclick="CustomerTasks.openManualBatch()">手工导入</button>' : '';
-    const failureLogs = root.parent.DBatchFailureLog?.canView(root.parent.DSession?.context()) ?
-      '<button type="button" class="btn" data-batch-failure-open onclick="FourNodeWorkspace.showFailureLogs()">失败日志</button>' : '';
     const operator = root.parent.DSession?.roleKey().endsWith('_ops');
     return '<section class="platform-page fnw-workspace fnw-batches-page">' +
-      ui.pageHeader('导入批次', operator ? '手工导入名单按本人分配范围显示。' : '查看客户名单的导入结果与实时来件。', failureLogs) +
+      ui.pageHeader('导入批次', operator ? '手工导入名单按本人分配范围显示。' : '查看客户名单的导入结果与实时来件。') +
       notice() + (result.status === 'success' ? '' : notice(result)) + (manual.status === 'success' ? '' : notice(manual)) + filtersHtml +
-      '<div class="management-list-shell">' + (actions || receiptSummary ? ui.toolbar(actions, receiptSummary) : '') +
+      '<div class="management-list-shell">' + (actions ? ui.toolbar(actions) : '') +
       table(columns, list.slice(offset, offset + 10), {rowOffset:offset, emptyText:all.length ? '暂无符合条件的记录' :
         operator ? '暂无分配给你的导入名单' : '暂无导入批次'}) +
       pagination(list.length, 'setBatchPage', 10, batchPage) + '</div></section>';
   }
 
-  function showFailureLogs() {
+  function showBatchImportFailures(batchId, kind, source) {
     const parent = root.parent;
     const context = parent.DSession?.context();
     const currentFrame = root.DNativeContext?.context;
     if (parent.DApp?.currentPage() !== 'PAGE-2204' || !parent.DSession?.allowed('PAGE-2204') ||
         context?.scope.kind !== 'tenant' || context.account.id !== currentFrame?.account.id ||
-        context.scope.id !== currentFrame?.scope.id || !parent.DBatchFailureLog?.canView(context)) return false;
+        context.scope.id !== currentFrame?.scope.id) return false;
+    const receipt = kind === 'receipt' ? findBatchReceipt(batchId,source) : null;
+    if (receipt?.importBatchId) return false;
+    if (!receipt && !parent.DBatchFailureLog?.canView(context)) return false;
+    const batch = kind === 'receipt' ? receipt :
+      (kind === 'manual' ? rows(root.CustomerTasks.manualBatches()) :
+        kind === 'batch' ? rows(call('batches')) : []).find(row => row.batchId === batchId);
+    if (!Number.isSafeInteger(batch?.counts?.failed) || batch.counts.failed < 1) return false;
     const layer = 'fnw-batch-failure-logs';
-    const typeNames = {import:'导入失败',assignment:'分配失败',delivery:'下发失败'};
-    const query = {kind:'',keyword:'',page:1};
+    const query = {keyword:'',page:1};
     let prepared = null, listStatus = '';
     const value = input => e(input == null || input === '' ? '—' : String(input));
     const close = 'PlatformUI.closeLayer(&quot;' + layer + '&quot;)';
     const inScope = () => {
       const current = parent.DSession?.context();
       return parent.DApp?.currentPage() === 'PAGE-2204' && current?.scope.id === context.scope.id &&
-        current.account.id === context.account.id;
+        current.account.id === context.account.id && parent.DSession.allowed('PAGE-2204',current);
     };
-    ui.openLayer(layer, '<div class="layer-header"><h2>失败日志</h2>' +
-      '<button type="button" aria-label="关闭失败日志" onclick="' + close + '">×</button></div>' +
+    ui.openLayer(layer, '<div class="layer-header"><div><h2>导入失败列表</h2><p>' + e(batch.name || batchId) + '</p></div>' +
+      '<button type="button" aria-label="关闭导入失败列表" onclick="' + close + '">×</button></div>' +
       '<div class="layer-body" data-batch-failure-logs></div><div class="layer-footer">' +
       '<button type="button" class="btn" onclick="' + close + '">关闭</button></div>', 'wide');
     const panel = root.document.querySelector('#'+layer+' [data-batch-failure-logs]');
     if (!panel) return false;
     function logRows() {
-      if (!inScope()) return {rows:[],error:'当前租户已经变化，请重新打开失败日志。'};
-      const batches = root.CustomerTasks.manualBatches();
-      const batchIds = batches.status === 'success' ? batches.data.map(batch => batch.batchId) : undefined;
-      return parent.DBatchFailureLog.list(context,batchIds);
+      if (!inScope()) return {rows:[],error:'当前租户或权限已变化，请重新打开失败列表。'};
+      const canReadLogs = parent.DBatchFailureLog?.canView(context);
+      const currentReceipt = receipt && findBatchReceipt(batchId,source);
+      if (receipt ? !currentReceipt || currentReceipt.importBatchId : !canReadLogs) {
+        return {rows:[],error:'当前记录已无法查看。'};
+      }
+      if (kind === 'batch') return {rows:(batch.rows || []).filter(row => row.status === 'failed').map(row => ({
+        batchId,rowNumber:row.sourceLine,leadCode:row.code,phone:row.phone,reason:row.message,at:row.failedAt
+      }))};
+      const receiptFailure = currentReceipt?.importFailureReason ? [{
+        batchId,leadCode:currentReceipt.leadCode || currentReceipt.originalKey,phone:currentReceipt.leadPhone,
+        reason:currentReceipt.importFailureReason,at:currentReceipt.importFailureAt
+      }] : [];
+      const visibleReceiptFailure = () => ({rows:currentReceipt.skynet &&
+        parent.DBatchFailureLog.isReceiptImportDeleted(context,batchId) ? [] : receiptFailure});
+      if (currentReceipt && (!currentReceipt.skynet || !canReadLogs)) return visibleReceiptFailure();
+      const result = parent.DBatchFailureLog.list(context,kind === 'manual' ? [batchId] : []);
+      if (result.error) return result;
+      const recorded = result.rows.filter(row => row.kind === 'import' && row.batchId === batchId &&
+        (receipt ? row.requestId === receipt.name : row.requestId === batchId && row.rowNumber > 0));
+      if (recorded.length) return {rows:recorded};
+      if (currentReceipt) return visibleReceiptFailure();
+      return {rows:root.CustomerTasks.historicalManualBatchFailures(batchId)
+        .map(row => ({batchId,rowNumber:row.line,leadCode:row.leadCode,phone:row.phone,reason:row.reason}))};
     }
     function draw() {
       prepared = null;
       const result = logRows();
       const keyword = query.keyword.toLowerCase();
-      const records = sorted((result.rows || []).filter(row=>(!query.kind || row.kind===query.kind) &&
-        (!keyword || [row.serial,row.batchId,row.leadCode,row.taskId,row.requestId].some(item=>
-          String(item ?? '').toLowerCase().includes(keyword)))), ['at']);
+      const records = sorted((result.rows || []).filter(row=>!keyword ||
+        [row.serial,row.leadCode,row.phone,row.reason].some(item=>
+          String(item ?? '').toLowerCase().includes(keyword))), ['at']);
       const last = Math.max(1, Math.ceil(records.length / 10));
       query.page = Math.min(query.page,last);
       const pageRows = records.slice((query.page-1)*10,query.page*10).map(row =>
-        '<tr data-batch-failure-row="'+e(row.serial)+'"><td>'+value(row.serial)+'</td><td>'+value(typeNames[row.kind] || row.kind)+'</td>'+
-        '<td>'+value(row.batchId)+'</td><td>'+value(row.leadCode)+'</td><td>'+value(row.taskId)+'</td>'+
+        '<tr data-batch-failure-row="'+e(row.serial)+'"><td>'+value(row.rowNumber)+'</td><td>'+value(row.leadCode)+'</td><td>'+value(row.phone)+'</td>'+
         '<td class="fnw-failure-reason">'+value(row.reason)+'</td><td>'+value(time(row.at))+'</td>'+
-        '<td><button type="button" class="btn-link" data-batch-failure-detail="'+e(row.serial)+'">查看详情</button></td></tr>').join('');
+        '<td>'+(row.serial?'<button type="button" class="btn-link" data-batch-failure-detail="'+e(row.serial)+'">查看详情</button>':'—')+'</td></tr>').join('');
       panel.innerHTML = (listStatus ? '<p role="status">'+e(listStatus)+'</p>' : '') +
         '<form class="filter-panel fnw-failure-filter" data-batch-failure-filter>' +
-        '<label class="field"><span>失败类型</span><select name="kind" data-batch-failure-kind><option value="">全部类型</option>' +
-        Object.entries(typeNames).map(([key,title])=>'<option value="'+key+'"'+(key===query.kind?' selected':'')+'>'+title+'</option>').join('') +
-        '</select></label><label class="field"><span>搜索流水</span><input type="search" name="keyword" data-batch-failure-keyword value="'+
-        e(query.keyword)+'" placeholder="流水、批次、线索或任务编号"></label><div class="filter-actions">' +
+        '<label class="field"><span>搜索</span><input type="search" name="keyword" data-batch-failure-keyword value="'+
+        e(query.keyword)+'" placeholder="流水、线索编号、号码或原因"></label><div class="filter-actions">' +
         '<button type="submit" class="btn btn-primary">查询</button><button type="button" class="btn" data-batch-failure-reset>重置</button></div></form>' +
         (result.error ? '<p role="alert">'+e(result.error)+'</p>' :
           '<div class="table-scroll" role="region" tabindex="0" aria-label="失败记录"><table class="platform-table">'+
-          '<thead><tr>'+['失败流水号','失败类型','导入批次／来件','本地线索编码','任务 ID','失败原因','失败时间','操作']
+          '<thead><tr>'+['文件行号','线索编码','客户号码','失败原因','失败时间','操作']
             .map(title=>'<th scope="col">'+title+'</th>').join('')+'</tr></thead><tbody>'+
-          (pageRows || '<tr><td colspan="8">当前条件下暂无失败记录。</td></tr>')+'</tbody></table></div>'+
+          (pageRows || '<tr><td colspan="6">本批次暂无可查看的失败记录。</td></tr>')+'</tbody></table></div>'+
           '<div class="list-toolbar"><span role="status">共 '+records.length+' 条记录</span><div class="table-actions">'+
           '<button type="button" class="btn" data-batch-failure-page="-1" '+(query.page===1?'disabled':'')+'>上一页</button>'+
           '<span>第 '+query.page+' / '+last+' 页</span><button type="button" class="btn" data-batch-failure-page="1" '+
@@ -923,13 +974,13 @@
       prepared = null;
       const row = logRows().rows?.find(item=>item.serial===serial);
       if (!row) return draw();
-      const fields = [['失败流水号',row.serial],['失败类型',typeNames[row.kind] || row.kind],['失败原因',row.reason],
+      const fields = [['失败流水号',row.serial],['失败原因',row.reason],
         ['导入批次／来件',row.batchId],['本地线索编码',row.leadCode],['任务 ID',row.taskId],['原请求编号',row.requestId],
         ['文件行号',row.rowNumber],['号码',row.phone],['失败时间',time(row.at)]];
-      panel.innerHTML = '<section data-batch-failure-inspect><button type="button" class="btn-link" data-batch-failure-back>返回失败日志</button>'+
+      panel.innerHTML = '<section data-batch-failure-inspect><button type="button" class="btn-link" data-batch-failure-back>返回失败列表</button>'+
         '<dl class="bf-facts">'+fields.map(([label,item])=>'<div><dt>'+e(label)+'</dt><dd>'+value(item)+'</dd></div>').join('')+
         '</dl>' + (row.kind==='import' && parent.DBatchFailureLog.canDeleteImport(context) ?
-          '<p>先下载此条失败记录，再删除。不会删除成功的名单、批次或任务。</p>' +
+          '<p>下载此条失败记录后可删除。</p>' +
           '<div class="table-actions"><button type="button" class="btn" data-batch-failure-download="'+e(row.serial)+'">下载 CSV</button>' +
           '<button type="button" class="btn" data-batch-failure-delete disabled>删除失败记录</button></div>' +
           '<p role="status" data-batch-failure-action-status></p>' : '') +
@@ -942,7 +993,7 @@
     }
     function download(serial) {
       const remove = panel.querySelector('[data-batch-failure-delete]');
-      if (!remove) return;
+      if (!remove || !logRows().rows?.some(row=>row.serial === serial)) return;
       prepared = null;
       remove.disabled = true;
       const result = parent.DBatchFailureLog.prepareImportExport(context,serial);
@@ -983,7 +1034,7 @@
       if (!event.target.matches('[data-batch-failure-filter]')) return;
       event.preventDefault();
       const form = new root.FormData(event.target);
-      Object.assign(query,{kind:form.get('kind'),keyword:String(form.get('keyword') || '').trim(),page:1});
+      Object.assign(query,{keyword:String(form.get('keyword') || '').trim(),page:1});
       draw();
     });
     panel.addEventListener('click',event=>{
@@ -994,7 +1045,7 @@
       else if (button.hasAttribute('data-batch-failure-delete')) removeFailure();
       else if (button.hasAttribute('data-batch-failure-back')) draw();
       else if (button.hasAttribute('data-batch-failure-reset')) {
-        Object.assign(query,{kind:'',keyword:'',page:1});
+        Object.assign(query,{keyword:'',page:1});
         draw();
       } else if (button.hasAttribute('data-batch-failure-page')) {
         query.page = Math.max(1,query.page+Number(button.dataset.batchFailurePage));
@@ -1010,8 +1061,212 @@
     return navigate('customer-tasks', {batchId:id, batchDetail:true, preserveFilters:true});
   }
 
+  function findBatchReceipt(id, source) {
+    return (root.parent.DReview21InlineIntake?.readBatchReceipts(root) || [])
+      .find(row => row.batchId === id && row.receiptSource === source);
+  }
+
+  function batchBusinessData(kind, id, source) {
+    const parent = root.parent;
+    const context = parent.DSession?.context();
+    const frameScope = root.DNativeContext?.context;
+    if (parent.DApp?.currentPage() !== 'PAGE-2204' || root.RouteRuntime?.snapshot?.()?.key !== 'customer-tasks' ||
+        context?.scope.kind !== 'tenant' || !parent.DSession.allowed('PAGE-2204',context) ||
+        frameScope?.account.id !== context.account.id || frameScope?.scope.id !== context.scope.id) return null;
+    const intake = parent.DReview21InlineIntake;
+    const tenantId = context.scope.id;
+    const sourceFor = batch => {
+      const row = {...batch,kind};
+      return intake?.batchImportSources?.(root,[row])?.labels.get(row);
+    };
+    const receiptKey = receipt => JSON.stringify([receipt.batchId,receipt.receiptSource]);
+    const baseFields = (code,name,phone) => [['线索编码',code],['客户称呼',name],['客户号码',phone]];
+    const normalizeMethod = method => methods[method] || method;
+    if (kind === 'receipt') {
+      const receipt = findBatchReceipt(id,source);
+      if (!receipt || receipt.importBatchId) return null;
+      const facts = intake?.batchListTaskFacts?.(root,[receipt])?.get(receiptKey(receipt)) || {};
+      const sourceLabel = sourceFor(receipt);
+      return {...receipt,sourceLabel,records:[{
+        recordId:receipt.batchId,businessCode:receipt.leadCode || receipt.originalKey,categoryName:receipt.categoryName,
+        fields:{name:receipt.leadName,phone:receipt.leadPhone},ownerTenantId:tenantId,
+        currentNode:facts.node,method:normalizeMethod(facts.method),target:facts.target,assigned:facts.assigned === true,
+        updatedAt:facts.updatedAt || receipt.at,receipt,
+        facts:{...facts,source:sourceLabel,sourceRef:receipt.name,
+          status:receipt.counts?.failed ? '导入失败' : facts.status || receipt.receiptStatus,
+          statusDetail:receipt.counts?.failed ? receipt.importFailureReason : facts.statusDetail}
+      }]};
+    }
+    if (kind === 'manual') {
+      const batch = root.CustomerTasks.readManualBatchBusiness(id);
+      if (!batch) return null;
+      const receipts = new Map((intake?.readBatchReceipts(root) || []).filter(row=>row.importBatchId === id)
+        .map(receipt=>[receiptKey(receipt),receipt]));
+      const taskFacts = intake?.batchListTaskFacts?.(root,[...receipts.values()]);
+      const categoryName = root.CustomerBusiness.typeLabel(batch);
+      const rule = [batch.assignmentRuleId,batch.assignmentRuleVersion ? 'v'+String(batch.assignmentRuleVersion).replace(/^v/i,'') : '']
+        .filter(Boolean).join(' · ');
+      const records = batch.rows.map(row => {
+        const route = batch.routing.get(row.id);
+        const key = JSON.stringify([route?.receiptId,route?.receiptSource]);
+        const receipt = receipts.get(key), facts = taskFacts?.get(key) || {};
+        return {recordId:row.id,businessCode:row.externalDocumentId,categoryName,
+          fields:{name:row.name,phone:row.phone},ownerTenantId:tenantId,
+          currentNode:facts.node,method:normalizeMethod(facts.method || row.method),
+          target:facts.target || (!receipt ? row.taskName || row.taskId || (row.ownerId ? accountName(row.ownerId) : '') : ''),
+          assigned:receipt ? facts.assigned === true : Boolean(row.taskId || row.ownerId),
+          updatedAt:facts.updatedAt || row.updatedAt || batch.createdAt,receipt,
+          originalFields:[...baseFields(row.externalDocumentId,row.name,row.phone),...(batch.importFields || [])
+            .map(field=>[field.label,row.importedValues?.[field.key]])],
+          facts:{...facts,source:'手工导入',sourceRef:batch.name || id,rule:facts.rule || rule,
+            status:facts.status || route?.disposition || row.followup}};
+      });
+      return {name:batch.name,categoryName,sourceLabel:'手工导入',at:batch.createdAt,records};
+    }
+    if (kind !== 'batch') return null;
+    const batch = rows(call('batches')).find(row=>row.batchId === id);
+    if (!batch) return null;
+    const imported = new Set((batch.rows || []).filter(row=>row.status === 'success' && row.recordId).map(row=>row.recordId));
+    const records = rows(call('query',{})).filter(row=>row.batchId === id && imported.has(row.recordId));
+    const batchFacts = parent.DReview21InlineHandoff?.readBusinessListFacts?.(root,records,id);
+    const sourceLabel = sourceFor(batch);
+    return {...batch,sourceLabel,records:records.map(row => {
+      const snapshot = row.originalImportSnapshot;
+      const facts = batchFacts?.get(row.recordId) || {};
+      return {recordId:row.recordId,businessCode:row.businessCode,categoryName:row.categoryName || batch.categoryName,
+        fields:row.fields,ownerTenantId:row.ownerTenantId,currentNode:row.currentNode?.name || row.nodeName,
+        method:normalizeMethod(recordMethod(row)),target:executionTargetLabel(row),assigned:Boolean(executionResourceId(row)),
+        updatedAt:row.updatedAt || row.createdAt, facts:{...facts,source:sourceLabel || facts.source,sourceRef:batch.name || id},
+        originalFields:snapshot?.batchId === id ? [...baseFields(row.businessCode,snapshot.values?.name,snapshot.values?.phone),
+          ...(snapshot.fields || []).map(field=>[field.label,snapshot.values?.[field.key || field.id]])] : []};
+    })};
+  }
+
+  function batchBusinessColumns(records) {
+    const value = input => e(input || '—');
+    const columns = [
+      {key:'businessCode',label:'业务编码',render:code=>'<strong>'+value(code)+'</strong>'},
+      {key:'categoryName',label:'业务分类'},
+      {key:'fields',label:'客户',render:fields=>value(fields?.name)+'<small class="fnw-secondary">'+value(fields?.phone)+'</small>'},
+      {key:'ownerTenantId',label:'负责租户',render:id=>value(tenantName(id))},
+      {key:'handlingMode'},
+      {key:'currentNode',label:'当前节点',render:value},
+      {key:'method',label:'呼叫方式',render:value},
+      {key:'resourceId',label:'执行任务／坐席',render:(_,row)=>value(row.target)},
+      {key:'executionPriority'}, {key:'workState'}, {key:'state'}, {key:'businessOutcome'},
+      {key:'updatedAt',label:'更新时间',render:at=>e(time(at))},
+      {key:'recordId',label:'操作',className:'action-column',render:(id,row)=>row.receipt || row.originalFields?.length ?
+        '<button type="button" class="btn-link" data-batch-business-origin="'+e(id)+'">查看来件</button>' : '—'}
+    ];
+    businessListHeaderHelp(columns,records,new Map(records.map(row=>[row.recordId,row.facts])));
+    columns[columns.length-1].help = '查看原始来件或本条线索的原始导入字段。';
+    return columns;
+  }
+
+  function openBatchBusinessList(kind,id,source) {
+    const load = () => batchBusinessData(kind,id,source);
+    const initial = load();
+    if (!initial) return false;
+    const layer = 'fnw-batch-business-list';
+    const query = {keyword:'',assignment:'',page:1};
+    const info = [initial.name || id,initial.categoryName,initial.sourceLabel,time(initial.at)].filter(Boolean).join(' · ');
+    ui.openLayer(layer,'<div class="layer-header"><div><h2>业务名单</h2><p>'+e(info)+'</p></div></div>'+
+      '<div class="layer-body fnw-workspace" data-batch-business-list></div><div class="layer-footer">'+
+      '<button type="button" class="btn" onclick="PlatformUI.closeLayer(\'fnw-batch-business-list\')">关闭</button></div>','wide');
+    const panel = root.document.querySelector('#'+layer+' [data-batch-business-list]');
+    function draw(batch=load()) {
+      if (!batch) {
+        panel.innerHTML = '<p role="alert">当前批次已无法查看。</p>';
+        return;
+      }
+      const keyword = query.keyword.toLowerCase();
+      const matches = batch.records.filter(row=>
+        (!keyword || [row.businessCode,row.fields?.name,row.fields?.phone].some(value=>String(value ?? '').toLowerCase().includes(keyword))) &&
+        (!query.assignment || row.assigned === (query.assignment === 'assigned')));
+      const pages = Math.max(1,Math.ceil(matches.length/10));
+      query.page = Math.min(pages,Math.max(1,query.page));
+      const offset = (query.page-1)*10;
+      panel.innerHTML = '<form class="filter-panel" data-batch-business-filter>'+
+        field('关键词','<input id="fnw-batch-business-keyword" name="keyword" placeholder="业务编码、客户称呼或号码" value="'+e(query.keyword)+'">')+
+        field('执行安排','<select id="fnw-batch-business-assignment" name="assignment">'+
+          selectOptions([{id:'pending',name:'待分配'},{id:'assigned',name:'已分配'}],query.assignment,'id','name','全部')+'</select>')+
+        '<div class="filter-actions"><button type="button" class="btn" data-batch-business-reset>重置</button>'+
+        '<button type="submit" class="btn btn-primary">查询</button></div></form>'+
+        '<div class="management-list-shell">'+table(batchBusinessColumns(matches),matches.slice(offset,offset+10),
+          {rowOffset:offset,businessScrollLabel:'批次业务名单，横向滚动表格',sequenceHelp:'按本批次筛选后显示的顺序编号。',emptyText:'本批次暂无符合条件的业务'})+
+        '<div class="list-toolbar"><span>共 '+matches.length+' 条</span><div class="table-actions">'+
+        '<button type="button" class="btn" data-batch-business-page="-1" '+(query.page===1?'disabled':'')+'>上一页</button>'+
+        '<span>'+query.page+' / '+pages+'</span><button type="button" class="btn" data-batch-business-page="1" '+
+        (query.page===pages?'disabled':'')+'>下一页</button></div></div></div>';
+    }
+    panel.addEventListener('submit',event=>{
+      if (!event.target.matches('[data-batch-business-filter]')) return;
+      event.preventDefault();
+      const values = new root.FormData(event.target);
+      Object.assign(query,{keyword:String(values.get('keyword')||'').trim(),assignment:values.get('assignment')||'',page:1});
+      draw();
+    });
+    panel.addEventListener('click',event=>{
+      const button = event.target.closest('button');
+      if (!button) return;
+      if (button.hasAttribute('data-batch-business-reset')) {
+        Object.assign(query,{keyword:'',assignment:'',page:1});
+        draw();
+      } else if (button.hasAttribute('data-batch-business-page')) {
+        query.page += Number(button.dataset.batchBusinessPage);
+        draw();
+      } else if (button.hasAttribute('data-batch-business-origin')) {
+        const row = load()?.records.find(row=>row.recordId === button.dataset.batchBusinessOrigin);
+        if (!row) { draw(); return; }
+        if (row.receipt) showBatchReceipt(row.receipt.batchId,row.receipt.receiptSource);
+        else if (row.originalFields?.length) {
+          const fields = row.originalFields.map(([label,value])=>'<div><dt>'+e(label)+'</dt><dd>'+
+            e(Array.isArray(value)?value.join('、'):value ?? '—')+'</dd></div>').join('');
+          ui.openLayer('fnw-batch-receipt','<div class="layer-header"><h2>来件明细</h2></div>'+
+            '<div class="layer-body"><h3>原始来件字段</h3><dl class="bf-facts">'+fields+'</dl></div>'+
+            '<div class="layer-footer"><button type="button" class="btn" onclick="PlatformUI.closeLayer(\'fnw-batch-receipt\')">关闭</button></div>','wide');
+        }
+      }
+    });
+    draw(initial);
+    return true;
+  }
+
+  function showReceiptBatch(id, source) {
+    const receipt = findBatchReceipt(id,source);
+    if (!receipt || receipt.importBatchId) return false;
+    return navigate('customer-tasks',{batchId:id, receiptBatch:true, receiptSource:source, batchDetail:true, preserveFilters:true});
+  }
+
+  function receiptBatchDetail(options) {
+    sync();
+    view = 'list';
+    workspaceSurface = 'batch';
+    const receipt = findBatchReceipt(options.batchId,options.receiptSource);
+    const back = button('返回导入批次','openBatches');
+    if (!receipt || receipt.importBatchId) {
+      return '<section class="platform-page fnw-workspace">' +
+        ui.pageHeader('批次线索名单','当前批次已无法查看。',back) + '</section>';
+    }
+    const columns = [
+      {key:'leadCode', label:'线索编码', render:value => e(value || '—')},
+      {key:'leadName', label:'客户称呼', render:value => e(value || '—')},
+      {key:'leadPhone', label:'客户号码', render:value => e(value || '—')},
+      {key:'counts', label:'导入结果', render:counts => counts?.success === 1 ? '导入成功' : counts?.failed === 1 ? '导入失败' : '待核对'},
+      {key:'taskId', label:'培育任务 ID', render:value => e(value || '—')},
+      {key:'disposition', label:'处理去向', render:value => e(value || '—')},
+      {key:'batchId', label:'操作', className:'action-column', render:id => '<button type="button" class="btn-link" onclick="' +
+        requestJs('showBatchReceipt',id,receipt.receiptSource) + '">查看来件</button>'}
+    ];
+    const sourceLabel = root.parent.DReview21InlineIntake?.batchImportSources(root,[receipt]).labels.get(receipt);
+    const batchInfo = [receipt.categoryName,sourceLabel,time(receipt.at)].filter(Boolean);
+    return '<section class="platform-page fnw-workspace" data-receipt-batch-leads>' + ui.pageHeader('批次线索名单','',back) +
+      '<div class="fnw-note"><strong>' + e(receipt.name || receipt.batchId) + '</strong> · ' + e(batchInfo.join(' · ')) +
+      '</div><div class="management-list-shell">' + table(columns,[receipt]) + '</div></section>';
+  }
+
   function showBatchReceipt(id, source) {
-    const receipt = root.parent.DReview21InlineIntake?.readBatchReceipts(root).find(row => row.batchId === id && row.receiptSource === source);
+    const receipt = findBatchReceipt(id,source);
     if (!receipt) return false;
     const layer = 'fnw-batch-receipt';
     const close = 'PlatformUI.closeLayer(&quot;' + layer + '&quot;)';
@@ -1023,18 +1278,13 @@
     };
     const facts = items => '<dl class="bf-facts">' + items.map(([label,value]) =>
       '<div><dt>' + e(label) + '</dt><dd>' + e(valueText(value)) + '</dd></div>').join('') + '</dl>';
-    const trace = (receipt.trace || []).map(node => '<li><h4>' + e(node.node) + '</h4>' + facts([
-      ['节点条件',node.condition], ['判定结果',node.result], ['历史或来件证据',node.evidence], ['实际取值',node.actual],
-      ['实际动作',node.action], ['处理原因',node.reason], ['下一去向',node.next]
-    ]) + '</li>').join('');
-    const skynet = receipt.skynet ? '<section class="skynet-receipt-section"><h3>原始来件字段</h3>' + facts(receipt.values) +
-      '</section><section class="skynet-receipt-section"><h3>清洗轨迹</h3>' + (trace ? '<ol class="skynet-trace">' + trace + '</ol>' :
-        '<p>本次来件已登记，正在等待清洗。</p>') + '</section>' : '';
+    const originalFields = receipt.skynet ?
+      '<section class="skynet-receipt-section"><h3>原始来件字段</h3>' + facts(receipt.values) + '</section>' : '';
     ui.openLayer(layer, '<div class="layer-header"><h2>' + (receipt.skynet ? '天网来件明细' : '来件明细') +
       '</h2><button type="button" aria-label="关闭" onclick="' + close + '">×</button></div>' +
       '<div class="layer-body"' + (receipt.skynet ? ' data-skynet-batch-detail="' + e(id) + '"' : '') + '>' +
       facts(receipt.importBatchId ? [['导入批次',receipt.importBatchId], ...receipt.details] : receipt.details) +
-      skynet + '</div><div class="layer-footer">' +
+      originalFields + '</div><div class="layer-footer">' +
       '<button type="button" class="btn" onclick="' + close + '">关闭</button>' +
       (receipt.canResume ? '<button type="button" class="btn" data-skynet-resume>继续处理本次来件</button>' : '') +
       '</div>', receipt.skynet ? 'wide' : 'small');
@@ -1047,12 +1297,98 @@
     return true;
   }
 
+  function businessListSamples() {
+    const session = root.parent.DSession;
+    const context = session?.context();
+    const access = actor();
+    if (root.parent.DApp?.currentPage() !== 'PAGE-2226' || context?.scope.kind !== 'tenant' ||
+        !session.allowed('PAGE-2226',context) || !access.valid || access.regulationOnly ||
+        access.tenantId !== context.scope.id || root.DBusinessRegulation?.current?.()) return [];
+    return (root.parent.DBusinessListSamples || []).filter(row => row.ownerTenantId === access.tenantId);
+  }
+
+  function businessListSampleMatches(row) {
+    const search = [row.businessCode,row.fields?.name,row.fields?.phone].join(' ').toLowerCase();
+    const assigned = Boolean(executionResourceId(row));
+    return (!filters.keyword || search.includes(filters.keyword.toLowerCase())) &&
+      (!filters.categoryId || filters.categoryId === row.categoryId) &&
+      (!filters.assignment || assigned === (filters.assignment === 'assigned')) &&
+      (!filters.status || filters.status === recordState(row));
+  }
+
+  function businessListFactColumns() {
+    return [
+      {key:'handlingMode', label:'接入来源', help:'取原导入记录或来件回执，副行显示对应的批次号或来件编号。',
+        values:facts => [facts.source,facts.sourceRef]},
+      {key:'executionPriority', label:'分配规则', help:'取原来件或批次保存的分配规则名称和版本。',
+        values:facts => [facts.rule]},
+      {key:'workState', label:'当前办理状态', help:'取已关联任务或业务的当前办理状态，副行显示记录的等待或处理原因。',
+        values:facts => [facts.status,facts.statusDetail]},
+      {key:'state', label:'最近回访', help:'显示这条业务或任务最近一次已保存回访的时间和结果。',
+        values:facts => [facts.visitAt ? time(facts.visitAt) : '',facts.visitResult]},
+      {key:'businessOutcome', label:'下发进展', help:'取对应任务轮次的下发记录和回执，或原业务已关联的结果交接记录。',
+        values:facts => [facts.delivery,facts.deliveryDetail]}
+    ];
+  }
+
+  function businessListHeaderHelp(columns, records, scopedFacts) {
+    const definitions = {
+      businessCode:'单条业务的识别编号，可用来搜索并打开详情。',
+      categoryName:'该业务当前归属的二级业务分类。',
+      fields:'业务记录中的客户称呼和联系电话。',
+      ownerTenantId:'当前负责办理这条业务的租户。',
+      currentNode:'流程当前所处的节点。直接跟进的业务显示直接跟进。',
+      method:'当前办理环节使用的呼叫方式，例如人工外呼、预外呼或 AI 外呼。',
+      resourceId:'当前安排的执行任务或坐席。尚无执行对象时显示待分配。',
+      updatedAt:'业务最近一次更新的时间。缺少更新时间时取创建时间，按北京时间显示。',
+      recordId:'查看本条业务详情。实际业务按权限提供可用的办理操作。'
+    };
+    const realRows = records.filter(row => !row.listSample);
+    const facts = scopedFacts || (realRows.length ? root.parent.DReview21InlineHandoff?.readBusinessListFacts?.(root,realRows) : null);
+    const replacements = new Map(businessListFactColumns().map(column => [column.key,column]));
+    for (const column of columns) {
+      const replacement = replacements.get(column.key);
+      if (!replacement) {
+        column.help = definitions[column.key];
+        continue;
+      }
+      column.label = replacement.label;
+      column.help = replacement.help;
+      column.render = (_,row) => {
+        const data = row.listSample ? row.listFacts : facts?.get(row.recordId);
+        const [value,detail] = replacement.values(data || {});
+        return e(value || '—') + (detail ? '<small class="fnw-secondary">' + e(detail) + '</small>' : '');
+      };
+    }
+  }
+
+  function openBusinessListSample(id) {
+    const row = businessListSamples().find(item => item.recordId === id);
+    if (!row) return false;
+    const nodeType = row.currentNode?.type;
+    const callMethod = methods[recordMethod(row)] || (nodeType === 'TRANSFER' ? '先转交' : nodeType === 'END' ? '无需呼叫' : '待确定');
+    const fields = [
+      ['业务编码',row.businessCode], ['业务分类',row.categoryName], ['负责租户',tenantName(row.ownerTenantId)],
+      ['客户称呼',row.fields.name], ['客户号码',row.fields.phone],
+      ['当前节点',isDirect(row) ? '直接跟进' : row.currentNode?.name || '未明确'], ['呼叫方式',callMethod],
+      ['执行任务／坐席',executionTargetLabel(row)],
+      ...businessListFactColumns().map(column => [column.label,column.values(row.listFacts || {}).filter(Boolean).join(' · ')]),
+      ['更新时间',time(row.updatedAt || row.createdAt)]
+    ];
+    const facts = '<dl class="bf-facts">' + fields.map(([label,value]) =>
+      '<div><dt>' + e(label) + '</dt><dd>' + e(value || '—') + '</dd></div>').join('') + '</dl>';
+    ui.openLayer('fnw-business-list-sample','<div class="layer-header"><h2>模拟业务详情</h2></div>' +
+      '<div class="layer-body">' + facts + (row.sampleSummary ? '<p>' + e(row.sampleSummary) + '</p>' : '') + '</div><div class="layer-footer">' +
+      '<button type="button" class="btn" onclick="PlatformUI.closeLayer(\'fnw-business-list-sample\')">关闭</button></div>','wide');
+    return true;
+  }
+
   const cloud = window.DNativeModules.cloud;
   const manualFunctions = [batchPageScope, canImportManualBatch, legacyBatchCanAssign, manualBatchCategories, manualBatchSelected, manualBatchFamilyChanged,
     manualBatchSchemaIssue, manualBatchSampleValue, fillManualBatchSample, manualBatchInput,
     fitManualBatchDrawer, setManualBatchStep, openManualImport, showManualBatchSchema, updateManualBatchConfirm,
     previewManualBatch, commitImportBatchResult, confirmManualBatch, recordManualImportErrors, finishManualBatch, processManualBatch,
-    isCustomerBatch, manualBatches, visibleBatchImportErrors, renderManualBatch, manualBatchResults, manualBatchReceiptButton,
+    isCustomerBatch, selectableCustomerBatch, manualBatches, historicalManualBatchFailures, visibleBatchImportErrors, renderManualBatch, manualBatchResults, manualBatchReceiptButton, readManualBatchBusiness,
     quotaDay, batchSeat, batchQuotaRecord, manualBatchSeatUsage,
     planBatchQuota, batchQuotaReason, recordBatchQuotaCall].map(fn => fn.toString()).join('\n');
   cloud.html = cloud.html
@@ -1084,7 +1420,7 @@
     .replace('function confirmTemplateImport(){if(!templatePreview', 'function confirmTemplateImport(){if(templateImportMeta?.manualBatch)return confirmManualBatch();if(!templatePreview')
     .replace('function fillTemplateSample(){','function fillTemplateSample(){if(templateImportMeta?.manualBatch)return fillManualBatchSample();')
     .replace('async function dCustomerDownloadTemplate(format){', "async function dCustomerDownloadTemplate(format){const issue=templateImportMeta?.manualBatch&&manualBatchSchemaIssue();if(issue){showToast(issue,'warning');return false;}")
-    .replace('window.CustomerTasks={configureImportMapping:', 'window.CustomerTasks={canImportManualBatch,manualBatches,manualBatchSeatUsage,renderManualBatch,openManualBatch:openManualImport,manualBatchFamilyChanged,configureImportMapping:')
+    .replace('window.CustomerTasks={configureImportMapping:', 'window.CustomerTasks={canImportManualBatch,manualBatches,historicalManualBatchFailures,readManualBatchBusiness,manualBatchSeatUsage,renderManualBatch,openManualBatch:openManualImport,manualBatchFamilyChanged,configureImportMapping:')
     .replace('function detail(b){\n    const rs=sortRowsForDisplay(rows(b).filter(r=>(!manager()||',
       'function detail(b){\n    const readOnlyBatch=!legacyBatchCanAssign(b);\n    const routeByRow=manualBatchResults(b);\n    const ruleResults=!!batchPageScope()&&(b.ruleDriven===true||routeByRow.size>0);\n    const rs=sortRowsForDisplay(rows(b).filter(r=>(readOnlyBatch||!manager()||')
     .replace("&&(!status||outcome(r)===status)).map(r=>({...r,batchCreatedAt:b.createdAt,batchUpdatedAt:b.updatedAt})));\n    const showAssignment=!manager()||assignmentView!=='pending'||rs.some(r=>r.method||assigned(r));",
@@ -1115,23 +1451,61 @@
     .replace('item.r.activeCallId=call.callId;if(!item.r.calls.some', 'item.r.activeCallId=call.callId;recordBatchQuotaCall(item.b,item.r,call,false);if(!item.r.calls.some')
     .replace('if(!active&&i<0&&!receiving)return false;\n    const snapshot=callSnapshot(call);', "if(!active&&i<0&&!receiving)return false;\n    if(receiving&&call.agentAnswerResult==='已接听')recordBatchQuotaCall(b,r,call,true);\n    const snapshot=callSnapshot(call);")
     .replace('  window.BusinessFlowStore={directFollowupContext,', () => manualBatchConflicts.toString() + '\n  window.BusinessFlowStore={manualBatchConflicts,directFollowupContext,')
-    .replace(/  function batchList\(options=\{\}\)\{[\s\S]*?\n  (?=function batchDetail\()/, () => batchList.toString() + '\n  ' + showFailureLogs.toString() + '\n  ' + showManualBatch.toString() + '\n  ' + showBatchReceipt.toString() + '\n  ')
-    .replace("function batchDetail(options={}){const ret=call('batches')", "function batchDetail(options={}){const manual=root.CustomerTasks.renderManualBatch(options);if(manual!==null)return manual;const ret=call('batches')")
+    .replace(/  function batchList\(options=\{\}\)\{[\s\S]*?\n  (?=function batchDetail\()/, () =>
+      [batchList,showBatchImportFailures,showManualBatch,findBatchReceipt,batchBusinessData,batchBusinessColumns,
+        openBatchBusinessList,showReceiptBatch,receiptBatchDetail,showBatchReceipt]
+        .map(fn=>fn.toString()).join('\n  ') + '\n  ')
+    .replace("function batchDetail(options={}){const ret=call('batches')", "function batchDetail(options={}){if(options.receiptBatch)return receiptBatchDetail(options);const manual=root.CustomerTasks.renderManualBatch(options);if(manual!==null)return manual;const ret=call('batches')")
+    .replace('if(options.batchId)return prepareWorkspaceDirectory(options);},captureNavigationState',
+      'if(options.batchId&&!options.receiptBatch)return prepareWorkspaceDirectory(options);},captureNavigationState')
     .replace("function canArrange(row){return writable(row)&&actor().roleCode==='ADMIN'",
       "function canArrange(row){return !['PAGE-2204','PAGE-2226','PAGE-2227'].includes(root.parent.DApp?.currentPage()) && !(view==='detail'&&recordReturn?.route==='customer-tasks') && writable(row)&&actor().roleCode==='ADMIN'")
+    .replace('  function recordList(options={}){', () =>
+      [businessListSamples,businessListSampleMatches,businessListFactColumns,businessListHeaderHelp,openBusinessListSample]
+        .map(fn=>fn.toString()).join('\n  ') + '\n  function recordList(options={}){')
+    .replace('const {result,list:all}=readRecords(),scoped=', `const mainBusinessList=workspaceSurface==='records'&&root.parent.DApp?.currentPage()==='PAGE-2226';
+    if(mainBusinessList){filters.queue='';if(!options.batchId)delete filters.batchId;}
+    const {result,list:real}=readRecords();
+    const fixtures=mainBusinessList&&result.status==='success'?businessListSamples():[];
+    const all=fixtures.length?sorted([...real,...fixtures.filter(businessListSampleMatches)],['createdAt']):real;
+    const scoped=`)
+    .replace("const categories=categoryRows(),toolbar=", `const categories=[...categoryRows()];
+    const knownCategories=new Set(categories.map(row=>row.categoryId));
+    for(const fixture of fixtures)if(!knownCategories.has(fixture.categoryId)){
+      knownCategories.add(fixture.categoryId);
+      categories.push({categoryId:fixture.categoryId,name:fixture.categoryName});
+    }
+    const toolbar=`)
+    .replace("requestJs('openRecord',row.recordId)+'\"><strong>'+e(v||row.code)",
+      "requestJs(row.listSample?'openBusinessListSample':'openRecord',row.recordId)+'\"><strong>'+e(v||row.code)")
     .replace("render:(id,row)=>nextAction(row)+(work(row).nextAction!=='openRecord'?button('详情','openRecord',[id]):'')}];\n    const chosen=",
-      "render:(id,row)=>workspaceSurface==='batch'?button('详情','openRecord',[id]):nextAction(row)+(work(row).nextAction!=='openRecord'?button('详情','openRecord',[id]):'')}];\n    columns.shift();\n    const chosen=")
+      "render:(id,row)=>row.listSample?button('详情','openBusinessListSample',[id]):workspaceSurface==='batch'?button('详情','openRecord',[id]):nextAction(row)+(work(row).nextAction!=='openRecord'?button('详情','openRecord',[id]):'')}];\n    columns.shift();\n    if(mainBusinessList)businessListHeaderHelp(columns,list.slice(start,start+10));\n    const chosen=")
     .replace("workspaceSurface==='batch'?'批次业务名单':'业务名单','保留原单条、批量手动分配和待分配队列；分配不会自动呼叫。'",
       "workspaceSurface==='batch'?'批次业务名单':'业务名单',workspaceSurface==='batch'?'查看本批次业务和办理结果。':'查看业务进展、原任务及办理记录。'")
+    .replace("button(workspaceSurface==='batch'?'返回导入批次':'查看导入批次','openBatches'))+notice()+toolbar+workQueue(scoped)",
+      "(mainBusinessList?'':button(workspaceSurface==='batch'?'返回导入批次':'查看导入批次','openBatches')))+notice()+toolbar+(mainBusinessList?'':workQueue(scoped))")
+    .replace("const policy=typeof S()?.contactPolicyContext", "const policy=!mainBusinessList&&typeof S()?.contactPolicyContext")
     .replace("+'<div class=\"management-list-shell\">'+ui.toolbar(button('手动分配所选业务'",
-      "+'<div class=\"management-list-shell\">'+(workspaceSurface==='batch'?'':ui.toolbar(button('手动分配所选业务'")
+      "+'<div class=\"management-list-shell\">'+(workspaceSurface==='batch'||mainBusinessList?'':ui.toolbar(button('手动分配所选业务'")
     .replace("button('手动分配所选业务','openSelectedAssign',[],!canAssignSelected)+", '')
     .replace("button('发起所选呼叫','openBatchStart',[],!writable()||!selected.size)+", '')
     .replace("button('查看全部业务','clearBatch',[],!filters.batchId))+'<p class=\"field-hint\">批量发起仅适用于同组AI或预外呼；每条业务分别核验，受理不计为实际拨打。同号受限记录不会自动续拨。</p>'",
       "button('查看全部业务','clearBatch',[],!filters.batchId)))")
+    .replace("{rowOffset:start,emptyText:'当前队列暂无业务，请从业务分类导入名单或调整筛选条件'}",
+      "{rowOffset:start,businessScrollLabel:mainBusinessList?'业务名单，横向滚动表格':undefined,sequenceHelp:mainBusinessList?'按当前筛选和排序后的顺序编号，翻页时接续。':undefined,emptyText:mainBusinessList?'当前筛选暂无业务':'当前批次暂无业务'}")
+    .replace("columns=[{key:'__listSequence',label:'序号',width:'64px'},...columns];",
+      "columns=[{key:'__listSequence',label:'序号',width:'64px',help:opts.sequenceHelp},...columns];")
+    .replace('<div class="table-scroll"><table class="platform-table"><thead><tr>${head}',
+      '<div class="table-scroll"${opts.businessScrollLabel ? ` data-business-table-scroll role="region" tabindex="0" aria-label="${escape(opts.businessScrollLabel)}"` : \'\'}><table class="platform-table"><thead><tr>${head}')
     .replace('setQueue,openBatchStart,openReclassify,', 'setQueue,openReclassify,')
     .replace("batchFilters={keyword:value('fnw-batch-keyword').trim(),categoryId:value('fnw-batch-category')}", "batchFilters={keyword:value('fnw-batch-keyword').trim(),categoryId:value('fnw-batch-category'),source:value('fnw-batch-source'),from:value('fnw-batch-from'),to:value('fnw-batch-to')}")
-    .replace('root.FourNodeWorkspace={profileServices,', 'root.FourNodeWorkspace={showManualBatch,showBatchReceipt,showFailureLogs,profileServices,')
+    .replace('root.FourNodeWorkspace={profileServices,', 'root.FourNodeWorkspace={showManualBatch,showReceiptBatch,showBatchReceipt,showBatchImportFailures,openBatchBusinessList,openBusinessListSample,profileServices,')
+    .replace("FourNodeWorkspace:new Set(['query','reset','setPage'", "FourNodeWorkspace:new Set(['openBatchBusinessList','queryBatches','resetBatches','query','reset','setPage'")
+    .replace("    if(!readHandler(control.getAttribute('onclick')||''))", `    // The batch drawer delegates these read-only controls instead of using inline handlers.
+    if(control.matches('#fnw-batch-business-list [data-batch-business-list] button:is([data-batch-business-reset],[data-batch-business-page],[data-batch-business-origin],[type=submit])'))return;
+    if(!readHandler(control.getAttribute('onclick')||''))`)
+    .replace("if(reader(event.target)){event.preventDefault();event.stopImmediatePropagation();showToast('当前账号为只读权限','warning');}",
+      "if(reader(event.target)&&!event.target.matches('#fnw-batch-business-list form[data-batch-business-filter]')){event.preventDefault();event.stopImmediatePropagation();showToast('当前账号为只读权限','warning');}")
     .replace('</head>', `<style>
       @media (min-width: 601px) {
         body[data-domain="CLOUD_CONTACT_CENTER"] .fnw-batches-page .filter-panel .field :is(input, select) {
@@ -1141,18 +1515,25 @@
         .fnw-batches-page .filter-panel input[type="date"] { --batch-filter-width: 122px; }
       }
       .fnw-batches-page .list-toolbar { flex-wrap: wrap; }
-      .fnw-batches-page .fnw-batch-summary { font-size: 12px; color: var(--ui-text-secondary); white-space: normal; }
       .fnw-batches-page .platform-table { table-layout: fixed; }
+      .fnw-batches-page .platform-table thead th {
+        height: 48px; padding-block: 8px; vertical-align: middle; line-height: 20px;
+      }
+      .fnw-batches-page .platform-table .fnw-batch-name,
       .fnw-batches-page .platform-table .fnw-secondary { overflow-wrap: anywhere; }
-      #review-skynet-intake [hidden] { display: none; }
-      .skynet-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 14px; }
-      .skynet-fields .field { min-width: 0; margin: 0; }
-      .skynet-fields .field :is(input, select) { width: 100%; }
-      #review-skynet-intake [data-skynet-receipt-result] { margin-top: 16px; overflow-wrap: anywhere; }
+      .fnw-workspace:has([data-business-table-scroll]) { max-width: none; }
+      .fnw-workspace [data-business-table-scroll] {
+        width: 100%; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain;
+      }
+      .fnw-workspace [data-business-table-scroll] > .platform-table { min-width: 1680px; }
+      .fnw-workspace [data-business-table-scroll] > .platform-table thead th {
+        height: 48px; padding-block: 8px; vertical-align: middle; line-height: 20px;
+      }
+      .fnw-workspace [data-business-table-scroll]:focus-visible { outline: 2px solid #1677ff; outline-offset: -2px; }
+      .fnw-workspace [data-business-table-scroll]::-webkit-scrollbar { height: 10px; }
+      .fnw-workspace [data-business-table-scroll]::-webkit-scrollbar-thumb { border: 2px solid #fff; border-radius: 6px; background: #a9b4c2; }
+      #fnw-batch-business-list > .layer-panel.wide { width: min(96vw, 1860px); max-width: none; }
       .skynet-receipt-section { margin-top: 20px; }
-      .skynet-trace { display: grid; gap: 12px; padding-left: 24px; }
-      .skynet-trace > li { border: 1px solid var(--ui-border, #e8e8e8); padding: 12px 16px; border-radius: 8px; }
-      .skynet-trace h4 { margin: 0 0 8px; }
       [data-skynet-batch-detail] dd { overflow-wrap: anywhere; }
       [data-batch-failure-logs] .table-scroll { margin-top: 12px; }
       [data-batch-failure-logs] .platform-table td { overflow-wrap: anywhere; }

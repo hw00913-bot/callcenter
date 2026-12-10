@@ -47,12 +47,16 @@
         const mode = review.selection?.mode || delivery.mode;
         const modeLabel = DSkynetConfig.deliveryModes.find(option=>option.value===mode)?.label ||
           DSkynetConfig.legacyDeliveryModes?.find(option=>option.value===mode)?.label;
+        const roundScoped=delivery.dispatchScope==='roundIntentStores';
         const targetLabels = (review.targets || []).map(target=>target.label || target.id).filter(Boolean);
-        const storeNames = (review.storeNames || []).filter(Boolean);
+        const storeNames = roundScoped && Array.isArray(review.stores) ? review.stores.map(store=>{
+          const code=store.code || store.id, name=store.name || store.label || code;
+          return code && name!==code?name+'（'+code+'）':name;
+        }) : (review.storeNames || []).filter(Boolean);
         return [{task,delivery,review,pending,rowKey:JSON.stringify([task.id,index]),
           receiptId:receipt?.id,batchId:receipt?.importBatchId || intakeId,
           leadCode:task.localLeadCode || receipt?.localLeadCode || task.originalKey,
-          mode:delivery.directStore ? '接入直发' : modeLabel || mode,
+          mode:roundScoped ? storeNames.length+' 家门店 · '+targetLabels.length+' 个接收目标' : delivery.directStore ? '接入直发' : modeLabel || mode,
           target:targetLabels.join('、'),stores:storeNames.join('、')}];
       });
     }).sort((a,b)=>String(b.review.reviewedAt || b.review.submittedAt || '')
@@ -156,7 +160,7 @@
     const {task,delivery,review,pending} = row;
     const detail = [
       ...fields.slice(0,-1).map(([label,read])=>[label,read(row)]),
-      ['意向门店或选定门店',row.stores],
+      [delivery.dispatchScope==='roundIntentStores'?'本次提审的门店':'意向门店或选定门店',row.stores],
       ['下发模板',delivery.templateName],
       ...(delivery.directDeliveryTarget?.fields || []).map(field=>['直发 · '+field.label,field.value]),
       ['提交坐席',review.submittedByName || actorName(view.state,review.submittedBy)],

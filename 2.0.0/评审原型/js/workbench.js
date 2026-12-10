@@ -2915,10 +2915,12 @@
         const storeSet=window.DSkynetIntake?.usesRoundIntentStores?.(state,DSession.context(),record) ?
           window.DIntentStoreIdentity.captureSet(DSession.context(),record,formSchema,{...draft,taskId:record.taskId}) : null;
         const intentLevelSnapshot=window.DReview21DccFollowupFields?.captureIntentLevel?.(record,formSchema,draft);
+        const profileSummaryBinding=window.DCustomerFollowupSummary?.capture(record,formSchema,draft);
         record.followupHistory.push({taskId:record.taskId,roundId:record.roundId,roundNumber:record.skynet?.roundNumber,visitId,factsVersion,
           ...(storeSet?{intentStoreSetState:{version:2,status:storeSet.status,reason:storeSet.reason||''},
             ...(storeSet.snapshot?{intentStoreSet:structuredClone(storeSet.snapshot)}:{})}:{}),
           ...(intentLevelSnapshot?{intentLevelSnapshot}:{}),
+          ...(profileSummaryBinding?{profileSummaryBinding}:{}),
           date:state.today,seat:seat.id,operatorAccountId:DSession.context()?.account.id||null,operatorName:seat.name,
           contact:record.callContact,result,note,nextAt,details,options:structuredClone(draft.options),detailFields,
           intentStoreIdentityState:{version:1,status:selectedStore?.status || 'unavailable',

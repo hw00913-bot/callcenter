@@ -19,7 +19,7 @@
   const unowned = (state,task) => task?.tenant === state.tenant && Boolean(task.taskId) && !task.ownerId;
   const settled = task => !task.assignmentPending&&!task.pendingReassignment;
   const deliveryState = task => window.DSkynetIntake?.deliveryState?.(task);
-  const awaitsDeliveryOwner = task => !task.ownerId && deliveryState(task)?.status === '待下发';
+  const awaitsDeliveryOwner = task => !task.ownerId && ['待下发','下发待确认','下发待核对'].includes(deliveryState(task)?.status);
   function pendingWecomAssignment(state,task) {
     if (!isSkynetTask(task) || task.tenant!==state?.tenant || !canViewTask(task)) return null;
     const assignment = window.DSkynetIntake?.wecomAssignmentState?.(state,actor(),task);
@@ -35,7 +35,7 @@
   function canAssign(state, task) {
     return canQueue(state,task) && settled(task) &&
       (!isSkynetTask(task) || Boolean(task.skynet.roundId) &&
-        (!task.skynet.assignment || Boolean(pendingWecomAssignment(state,task))));
+        (!task.skynet.assignment || awaitsDeliveryOwner(task) || Boolean(pendingWecomAssignment(state,task))));
   }
   function canRedispatch(state,task) {
     return !isSkynetTask(task)&&unowned(state,task)&&settled(task)&&task.taskStatus==='未接听'&&
@@ -57,6 +57,12 @@
       return window.DSkynetIntake?.wecomSeatEligibility?.(state,actor(),task,seat) ?? '无法核对企微坐席资格';
     }
     if (awaitsDeliveryOwner(task)) return deliveryOwnerEligibility(state,seat);
+    if (task.requiredMode==='人工外呼') {
+      const {reason} = window.DSkynetSeatAssignment.workWindow(state);
+      if (reason) return reason;
+      return DReview21Workbench.seatCapacity(state,seat,1,{dayScheduleOnly:true}) ||
+        (DReview21Workbench.contactBusy(state,task) ? DReview21Workbench.contactWaitReason : '');
+    }
     if (DReview21Workbench.contactBusy(state,task)) return DReview21Workbench.contactWaitReason;
     const reason = DReview21Workbench.seatCapacity(state,seat);
     if (reason) return reason;
@@ -66,27 +72,32 @@
     if (mode !== required) return mode ? '外呼方式不匹配' : '坐席未上线';
     return '';
   }
+  function manualPendingReason(reasons) {
+    if (reasons.includes('')) return '等待管理员指派';
+    if (reasons.includes(DReview21Workbench.contactWaitReason)) return DReview21Workbench.contactWaitReason;
+    if (reasons.includes('今日接收量暂不可核对')) return '坐席接收量暂不可核对';
+    if (reasons.includes('今日接收量已满')) return '当天已排班坐席接收量已满';
+    if (reasons.includes('班次配置待核对')) return '当天排班配置待核对，任务待分配';
+    return '本租户当天暂无符合条件的坐席排班，任务待分配';
+  }
   function waitReason(state, task) {
     if (task.assignmentPending) return '分配结果确认中';
     if (task.taskStatus==='待接听') return '正在安排电话，等待实际接听';
     if (task.pendingReassignment) return '正在安排电话，原跟进人暂时保留';
-    if (awaitsDeliveryOwner(task)) return '等待管理员指派下发坐席';
+    if (awaitsDeliveryOwner(task)) return task.skynet?.delivery?.dispatchScope==='roundIntentStores' && task.waitReason ?
+      '等待管理员指派下发坐席 · '+task.waitReason : '等待管理员指派下发坐席';
     const wecom = pendingWecomAssignment(state,task);
     if (wecom) return wecom.reason || (wecom.status==='待改派' ? '等待管理员改派企微坐席' : '等待管理员指定企微坐席');
     const processing = task.skynet?.processing;
     if (processing && processing.method !== '人工外呼') return task.waitReason || processing.destination;
     if (isSkynetTask(task) && task.taskStatus === '待处理') return task.waitReason || '等待后续处理';
-    if (isSkynetTask(task) && task.taskStatus === '待分配' && processing?.allocation?.workWindow) {
-      return task.waitReason || processing.allocation.reason;
+    if (task.requiredMode==='人工外呼') {
+      const {reason} = window.DSkynetSeatAssignment.workWindow(state);
+      if (reason) return reason;
+      return manualPendingReason(state.seats.map(seat=>eligibility(state,task,seat)));
     }
     if (DReview21Workbench.contactBusy(state,task)) return DReview21Workbench.contactWaitReason;
-    if (isSkynetTask(task)) {
-      if (task.requiredMode==='人工外呼' && !state.seats.some(seat=>seat.tenant===state.tenant &&
-          (!seat.brandId || seat.brandId===task.brandId) && modeOf(state,seat)==='人工外呼')) {
-        return '暂无坐席登录人工外呼，任务等待符合条件的坐席上线';
-      }
-      return state.seats.some(seat=>!eligibility(state,task,seat)) ? '等待管理员指派' : '暂无符合条件的坐席';
-    }
+    if (isSkynetTask(task)) return state.seats.some(seat=>!eligibility(state,task,seat)) ? '等待管理员指派' : '暂无符合条件的坐席';
     if (canRedispatch(state,task)) return '本次预外呼未接听，可重新分配';
     if (task.taskStatus==='待安排'&&task.waitReason) return task.waitReason;
     if (!task.requiredMode) return '任务呼叫方式待确认';
@@ -114,7 +125,8 @@
       if (!window.DSkynetIntake?.assignWecomSeat?.(state,actor(),task,seat)) return false;
       task.assignedOn = state.today;
     } else if (pendingDelivery) {
-      Object.assign(task,{ownerId:seat.id,assignedOn:state.today,taskStatus:'待下发',requiredMode:'',waitReason:''});
+      Object.assign(task,{ownerId:seat.id,assignedOn:state.today,taskStatus:pendingDelivery.status,requiredMode:'',
+        waitReason:pendingDelivery.dispatchScope==='roundIntentStores'?task.waitReason:''});
       task.skynet = {...task.skynet,delivery:pendingDelivery};
     } else if (task.requiredMode==='预外呼') {
       task.taskStatus='待接听';
@@ -229,8 +241,11 @@
       const delivery = deliveryState(record);
       if (delivery) fields.push(['下发状态',delivery.status === '已下发' ?
         (delivery.trigger === 'automatic' ? '已自动下发（模拟）' : '已下发（模拟）') : delivery.status]);
-      if (delivery?.modeLabel) fields.push(['下发方式',delivery.modeLabel]);
-      if (delivery?.targets?.length) fields.push(['接收租户',delivery.targets.map(target=>target.label).join('、')]);
+      if (delivery?.dispatchScope==='roundIntentStores') {
+        const stores=delivery.review?.status==='pending'?delivery.review.stores:delivery.stores;
+        fields.push(['本轮意向门店',stores?.length?stores.map(s=>s.name||s.id).join('、'):'待确认']);
+      } else if (delivery?.modeLabel) fields.push(['下发方式',delivery.modeLabel]);
+      if (delivery?.targets?.length) fields.push(['接收目标',delivery.targets.map(target=>target.label).join('、')]);
       else if (delivery?.target) fields.push([delivery.target.type === 'internalTenant' ? '接收租户' : '接收系统',delivery.target.label]);
       if (delivery?.directStore) fields.push(['下发门店',delivery.directStore.name]);
       if (delivery?.targetLabel) fields.push(['意向门店',delivery.targetLabel]);
@@ -280,6 +295,9 @@
     });
     node.querySelector('[data-assign]')?.addEventListener('click',()=>{
       if(entry.pageId!==assignmentPage || !current(entry) || !canManage())return;
+      if(record.requiredMode==='人工外呼' && DReview21.state({reload:true})!==entry.state) {
+        return error('坐席或排班资料已变化，请重新打开分配详情。');
+      }
       const seat=entry.state.seats.find(s=>s.id===node.querySelector('[name=seat]').value);
       if(skynetRound && record.skynet?.roundId!==skynetRound)return error('轮次已变化，请重新查看。');
       const currentWecom = pendingWecomAssignment(entry.state,record);
@@ -301,5 +319,5 @@
     });
   }
   // The integration lifecycle retains this hook for the shared operations API.
-  window.DReview21Operations={canView,canManage,canViewTask,isSkynetTask,current,canQueue,canAssign,canRedispatch,awaitsDeliveryOwner,eligibility,assign,commit,waitReason,showDetail:modal,taskDialog,taskDetailFields,style};
+  window.DReview21Operations={canView,canManage,canViewTask,isSkynetTask,current,canQueue,canAssign,canRedispatch,awaitsDeliveryOwner,eligibility,assign,commit,waitReason,manualPendingReason,showDetail:modal,taskDialog,taskDetailFields,style};
 })();

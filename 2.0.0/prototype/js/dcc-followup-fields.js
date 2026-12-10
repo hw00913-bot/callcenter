@@ -48,11 +48,13 @@
   const defaultFollowupCategories = new Set(['lead','lxs',...leadCategories.map(([id])=>id)]);
   const categoryId = label => leadCategories.find(([,name])=>name===label)?.[0] || '';
   const categoryKind = (id,label) => leadCategories.find(([key])=>key===id)?.[1] || (categoryId(label)?label:'');
-  const fieldKey = field => (specs.find(spec=>spec.key===field.businessKey || field.id==='review21-followup-'+spec.key) ||
+  const isReportIntentField=field=>field.enabled!==false && field.usage!=='IMPORT' && ['select','multiselect'].includes(field.type) &&
+    (field.id==='intentionLevel' || field.foundationDictionaryCode==='INTENT_LEVEL' || field.businessKey==='intentionLevel');
+  const fieldKey = field => isReportIntentField(field)?'':(specs.find(spec=>spec.key===field.businessKey || field.id==='review21-followup-'+spec.key) ||
     specs.find(spec=>field.label===spec.label))?.key || '';
 
   function findField(fields, spec) {
-    const definitions = fields.filter(field => field.usage !== 'IMPORT');
+    const definitions = fields.filter(field => field.usage !== 'IMPORT' && !isReportIntentField(field));
     return definitions.find(field => field.businessKey === spec.key) ||
       definitions.find(field => field.label === spec.label);
   }
@@ -138,7 +140,8 @@
     const catalog = taskCatalog(record,native,context);
     if (!catalog) return unavailable('暂时无法读取本任务的填写字段。');
     const {tenant,model,source,row,linked}=catalog;
-    if (row) return {label:row.label,categoryId:row.id,fields:model.fields(row.id,source)};
+    if (row) return {label:row.label,categoryId:row.id,categoryVersion:row.configurationVersion,
+      profileSummaryFields:row.profileSummaryFields,fields:model.fields(row.id,source)};
 
     // The original demo tasks also work before an administrator opens the brand catalog.
     if (!linked && record.demoTask && categoryId(record.category) &&
@@ -231,6 +234,38 @@
       copy:identifiers.has(field.businessKey)})) || [];
   }
 
+  // Capture the selected option while the round still has its own field definitions.
+  function captureIntentLevel(record,schema,visit){
+    if (!record?.taskId || !record.roundId || visit?.roundId!==record.roundId || !Array.isArray(schema?.fields)) return null;
+    const fields=schema.fields.filter(isReportIntentField);
+    if (!fields.length) return null;
+    const selections=[];
+    let invalid=false;
+    for (const field of fields){
+      const key=fieldKey(field)||'field:'+field.id;
+      if (schema.fields.filter(f=>(fieldKey(f)||'field:'+f.id)===key).length!==1) {invalid=true;continue;}
+      const selected=visit.options?.[key];
+      const ids=Array.isArray(selected)?selected:(selected?[selected]:[]);
+      for (const id of ids){
+        const matches=(field.options||[]).filter(o=>o.id===id && o.enabled!==false);
+        if(matches.length!==1){invalid=true;continue;}
+        const option=matches[0];
+        const selection={fieldId:field.id,optionId:id,code:option.businessKey||option.id,label:option.label||option.id};
+        if (!option.businessKey && !field.foundationDictionaryCode && !/^[A-Z]$/.test(id)) selection.acceptOptionLabel=true;
+        selections.push(selection);
+      }
+    }
+    return {version:1,taskId:record.taskId,roundId:record.roundId,categoryId:schema.categoryId||record.categoryId||record.categoryContext||'',
+      source:'followup-intent-level',status:invalid?'unconfirmed':selections.length?'recorded':'empty',selections};
+  }
+  function clearPreviousIntentLevel(schema,details,options){
+    for (const field of schema.fields.filter(isReportIntentField)){
+      const key='field:'+field.id;
+      delete details[key];
+      delete options[key];
+    }
+  }
+
   window.DReview21DccFollowupFields = Object.freeze({adapt,applyDefaults,addReferences,leadCategories,categoryId,categoryKind,fieldKey,
-    taskForm,importSchema,importedValue,leadImports});
+    taskForm,importSchema,importedValue,leadImports,captureIntentLevel,clearPreviousIntentLevel,visitResults:Object.freeze([...visitResults])});
 })();

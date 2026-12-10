@@ -180,10 +180,13 @@
     function position() {
       const saved=storedPosition();return saved&&allowed(saved.pageId)&&hasPositionContext(saved.pageId,saved.filters)?{...copy(saved),filters:isGlobalManagementPage(saved.pageId)?filters(saved.pageId):copy(saved.filters||{})}:null;
     }
+    function landingPage(id) {
+      return id==='PAGE-2226'&&page(id)?.menu===false?'PAGE-2204':id;
+    }
     function landing() {
       const c=context(); if (!c) return '';
-      const saved=position(); if (saved) return saved.pageId;
-      const intent=c.scope.grant.landing;
+      const saved=landingPage(position()?.pageId); if (allowed(saved)) return saved;
+      const intent=landingPage(c.scope.grant.landing);
       if(allowed(intent))return intent;
       const choices=available();
       // Re-resolve the original domain intent, never give all roles the import-first rule.
@@ -319,8 +322,8 @@
       const aliases=Object.keys(navigation.areaAliases||{}).filter(key=>navigation.areaAliases[key]===area);
       const lastArea=saved?.navigationArea || page(saved?.pageId)?.area;
       const candidates=[lastArea===area?saved?.pageId:null,saved?.areaPages?.[area],...aliases.map(key=>saved?.areaPages?.[key])];
-      const remembered=candidates.find(legal);if(remembered)return remembered;
-      const intent=context()?.scope.grant.landing;if(legal(intent))return intent;
+      const remembered=candidates.map(landingPage).find(legal);if(remembered)return remembered;
+      const intent=landingPage(context()?.scope.grant.landing);if(legal(intent))return intent;
       if(area==='业务&客户'&&legal('PAGE-2204'))return 'PAGE-2204';
       return areaPages[0]?.id;
     }
@@ -333,7 +336,7 @@
     }
     return {prefix:PREFIX,page,actor:()=>actor()?copy(actor()):null,context,scopes,loginChoices,brandChoices,currentBrand,scopeChoices,selectBrand,isPlatformContext,authorityScopeId,platformAuthority,isGlobalAdministrator,isGlobalManagementPage,needsTenant,regulation,allowed,available,landing,areaLanding,login,loginWithCredentials,demoLoginOptions,demoSmsMessage,restore,selectScope,remember,filters,logout,refresh,
       lastMenuArea(id){const saved=storedPosition();return saved?.pageId===id?saved.navigationArea:undefined;},
-      canResume(id){return allowed(id)&&hasPositionContext(id,filters(id));},
+      canResume(id){return landingPage(id)===id&&allowed(id)&&hasPositionContext(id,filters(id));},
       nativeStoragePrefix(target=context()){const synthetic=seed.syntheticLegacy?.accounts?.find(a=>a.id===target?.account.id);return PREFIX+'cloud:'+(synthetic?'synthetic-'+(synthetic.fixtureStorageGroup||'legacy')+':':'');},
       setPageAvailability(fn){pageAvailability=fn;},
       roleKey,roleLabel:(target=context())=>window.DRolePermissions?.label(target)||'',can,policyPage,boundSeat,serviceTenantIds,setSeatResolver(fn){seatResolver=fn;},

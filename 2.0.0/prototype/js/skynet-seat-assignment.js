@@ -22,7 +22,9 @@
     const hours = workHours(state);
     const time = Number.isFinite(triggeredAt) && Math.abs(triggeredAt)<=8.64e15 ? shanghaiTime.format(triggeredAt) : '';
     const status = !hours || !time ? 'unavailable' : time>=hours[0] && time<=hours[1] ? 'open' : 'closed';
-    return {status,time,hours};
+    const reason = status==='closed' ? '非工作时间，任务待分配。工作时间为北京时间 '+hours.join('–')+'。' :
+      status==='unavailable' ? '工作时间配置无法核对，任务待分配。' : '';
+    return {status,time,hours,reason};
   }
   const finished = new Set(['已完成','已归档','已结案','已撤回','已取消','已结束']);
   const strategies = {
@@ -180,11 +182,9 @@
     }
 
     const windowAtTrigger = workWindow(source);
-    if (windowAtTrigger.status !== 'open') {
+    if (windowAtTrigger.reason) {
       result.workWindow = windowAtTrigger;
-      return pending(windowAtTrigger.status==='closed'
-        ? '非工作时间（北京时间 '+windowAtTrigger.time+'，工作时间 '+windowAtTrigger.hours.join('–')+'），等待管理员分配。'
-        : '工作时间配置无法核对，等待管理员分配。');
+      return pending(windowAtTrigger.reason);
     }
 
     const priority = new Map(chained ? [] : prioritySeatIds.map((id,index) => [id,index + 1]));
@@ -193,8 +193,9 @@
       (priority.get(left.id) ?? Infinity) - (priority.get(right.id) ?? Infinity) ||
       left.id.localeCompare(right.id,'en',{numeric:true}));
     const metrics = calculateMetrics(source,task,seats);
+    const seatEligibility = seats.map(seat => operations.eligibility(source,task,seat));
     const candidates = seats.map((seat,index) => {
-      const eligibility = operations.eligibility(source,task,seat);
+      const eligibility = seatEligibility[index];
       const score = strategy === 'highestScore' && !eligibility ? seatScore(source,actor,seat.id,scores) : null;
       const value = chained || strategy === 'roundRobin' ? index + 1 :
         strategy === 'highestScore' ? score?.score ?? null : metricFor(seat.id,strategy,metrics);
@@ -211,12 +212,10 @@
     }
     if (!eligible.length) {
       result.candidates = candidates;
-      if (!seats.some(seat => source.seatModes?.[seat.id] === manual)) {
-        return pending('暂无坐席登录人工外呼，任务等待符合条件的坐席上线。');
-      }
+      if (seatEligibility.every(Boolean)) return pending(operations.manualPendingReason(seatEligibility));
       const last = result.filterStages?.at(-1);
       return pending(last ? '「' + last.label + '」筛选后没有剩余坐席，等待管理员指派。' :
-        '当前没有符合策略的在线人工外呼坐席，等待管理员指派。');
+        '当前没有符合分配策略的已排班坐席，等待管理员指派。');
     }
     const key = JSON.stringify([task.brandId,task.skynet.nurtureTemplateId,task.skynet.nurtureTemplateVersion,ruleNumber]);
     const cursor = source.skynetSeatRotation?.[key];

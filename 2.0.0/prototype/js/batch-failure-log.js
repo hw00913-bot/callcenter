@@ -145,12 +145,27 @@
     } catch (_) { return {ok:false,error:'导入失败记录未删除，请重试。'}; }
   }
 
-  function isImportRowDeleted(context,batchId,line) {
-    const current=activeScope(context);
-    if (!current || !canView(current) || !text(batchId) || !sourceLine(line)) return false;
+  function isImportFailureDeleted(current,reference) {
     try {
-      return JSON.parse(localStorage.getItem(prefix(current)+'import:'+encodeURIComponent('manual-import/'+batchId+'/row/'+line)))?.deletedImport===true;
+      return JSON.parse(localStorage.getItem(prefix(current)+'import:'+encodeURIComponent(reference)))?.deletedImport===true;
     } catch (_) { return false; }
+  }
+
+  function isImportRowDeleted(context,batchId,line) {
+    const current = activeScope(context);
+    return Boolean(current && canView(current) && text(batchId) && sourceLine(line) &&
+      isImportFailureDeleted(current,'manual-import/'+batchId+'/row/'+line));
+  }
+
+  function isReceiptImportDeleted(context,id) {
+    const current = activeScope(context);
+    if (!current || !text(id)) return false;
+    if (!canView(current)) {
+      const state = window.DReview21?.state();
+      const receipt = state?.tenant === current.scope.id && state.skynetReceipts?.find(row=>row.id === id);
+      if (!receipt || receipt.importBatchId || !window.DSkynetIntake?.canRead(current,receipt)) return false;
+    }
+    return isImportFailureDeleted(current,'fields:'+id);
   }
 
   function sourceLine(value) {
@@ -216,5 +231,5 @@
     } catch (_) { /* The task cleanup is already committed. */ }
   }
 
-  window.DBatchFailureLog = Object.freeze({canView,canDeleteImport,prepareImportExport,deleteExportedImport,isImportRowDeleted,list,record,capture,reference,receiptFailure,confirmedAllocationFailure,discardDemoRecords});
+  window.DBatchFailureLog = Object.freeze({canView,canDeleteImport,prepareImportExport,deleteExportedImport,isImportRowDeleted,isReceiptImportDeleted,list,record,capture,reference,receiptFailure,confirmedAllocationFailure,discardDemoRecords});
 })();

@@ -75,11 +75,12 @@
   });
 
   function input(path, value, label, settings = {}) {
-    const {type = 'text', placeholder = '', max = 120, min = 1, name = path.at(-1), inputMode} = settings;
-    const bounds = type === 'number' ? ' min="' + e(min) + '" max="' + e(max) + '"' : ' maxlength="' + e(max) + '"';
+    const {type = 'text', placeholder = '', max = 120, min = 1, name = path.at(-1), inputMode,step} = settings;
+    const bounds = type === 'number' ? (min==null?'':' min="'+e(min)+'"') + (max==null?'':' max="'+e(max)+'"') :
+      ' maxlength="' + e(max) + '"';
     return '<label class="sc-field"><span>' + e(label) + '</span><input type="' + e(type) + '" name="' + e(name) +
       '" data-config-path="' + pathData(path) + '" value="' + e(value) + '" placeholder="' + e(placeholder) + '"' +
-      (inputMode ? ' inputmode="' + e(inputMode) + '"' : '') + bounds + '></label>';
+      (inputMode ? ' inputmode="' + e(inputMode) + '"' : '') + (step ? ' step="' + e(step) + '"' : '') + bounds + '></label>';
   }
 
   function select(path, value, label, items, reactive = '', name = path.at(-1), source = '') {
@@ -207,22 +208,23 @@
     return optionItems.find(item => item.value === value || item.aliases?.includes(value))?.value || value;
   }
 
-  function valuePickerText(labels) {
-    return labels.join('、') || '请选择';
+  function valuePickerText(labels,empty = '请选择') {
+    return labels.join('、') || empty;
   }
 
-  function standardValuesPicker(path,items,value) {
+  function standardValuesPicker(path,items,value,label = '标准值',empty = '请选择') {
     const values = Array.isArray(value) ? value : value === '' || value == null ? [] : [value];
     const selected = new Set(values.map(item => standardValue(items,item)));
     const choiceItems = [...selected].reduce((options,item) => includeStoredOption(options,item),items);
     const labels = choiceItems.filter(item => selected.has(item.value)).map(item => item.label);
-    const summary = valuePickerText(labels);
-    return '<div class="sc-field"><span>标准值</span><details class="sc-multivalue" data-config-multivalue' +
+    const summary = valuePickerText(labels,empty);
+    return '<div class="sc-field"><span>'+e(label)+'</span><details class="sc-multivalue" data-config-multivalue' +
+      ' data-config-picker-label="'+e(label)+'" data-config-picker-empty="'+e(empty)+'"' +
       (labels.length ? ' data-config-has-values' : '') + '>' +
-      '<summary data-config-multivalue-trigger aria-label="' + e('标准值 ' + summary) + '">' +
+      '<summary data-config-multivalue-trigger aria-label="' + e(label + ' ' + summary) + '">' +
       '<span data-config-multivalue-summary title="' + e(summary) + '">' + e(summary) + '</span>' +
       '<small data-config-multivalue-count aria-hidden="true"' + (labels.length > 1 ? '' : ' hidden') +
-      '>' + e(labels.length + ' 项') + '</small></summary><div class="sc-multivalue-options" role="group" aria-label="可选标准值">' +
+      '>' + e(labels.length + ' 项') + '</small></summary><div class="sc-multivalue-options" role="group" aria-label="' + e(label) + '">' +
       choiceItems.map(item => '<label class="sc-multivalue-option"><input type="checkbox" name="value" data-config-standard-option' +
         ' data-config-values="' + pathData(path) + '" value="' + e(item.value) + '"' +
         (selected.has(item.value) ? ' checked' : '') + '><span>' + e(item.label) + '</span></label>').join('') +
@@ -538,7 +540,7 @@
     return '<section class="sc-manual-assignment" data-config-manual-assignment="' + e(path.at(-1)) +
       '" data-config-manual-path="' + pathData(path) + '"><h4>人工外呼分配</h4>' +
       '<p class="sc-manual-title">跟进坐席分配规则</p>' +
-      '<p class="sc-note" data-config-manual-online>仅从本租户已登录人工外呼的坐席中筛选。</p>' + content + '</section>';
+      '<p class="sc-note">在租户工作时间内筛选当天已排班的坐席。坐席未登录也可分配任务。</p>' + content + '</section>';
   }
 
   function coldRuleField(rule,path,book,context) {
@@ -1105,7 +1107,7 @@
         '配置下发模板</button>') + '</div>';
   }
 
-  const emptyDeliveryHandling = () => ({auditEnabled:'',deliveryTargetType:'',deliveryTargetId:'',deliveryMode:''});
+  const emptyDeliveryHandling = () => ({auditEnabled:'',deliveryTargetType:'',deliveryTargetId:''});
   const deliveryHandlingByKind = create => Object.fromEntries(catalog.deliveryTypes.map(({value}) => [value,create(value)]));
 
   function initializeDeliveryHandling(draft) {
@@ -1113,15 +1115,12 @@
     return draft.handlingByKind;
   }
 
-  function deliveryBehaviorFields(handling,context,deliveryType) {
+  function deliveryBehaviorFields(handling,context,deliveryType,historical) {
     const path = ['handlingByKind',deliveryType.value];
     const audit = handling.auditEnabled === true ? 'enabled' : handling.auditEnabled === false ? 'disabled' : handling.auditEnabled || '';
     const targetType = handling.deliveryTargetType || '';
     const external = targetType === 'externalSystem';
-    const storeToHeadquarters = targetType === 'internalTenant' && context.scope.tenant.organization === '门店';
-    const autoExternal = external && audit === 'disabled';
     const targets = external ? catalog.deliveryTargetOptions(context,targetType) : [];
-    const modes = catalog.deliveryModes.filter(mode => !(storeToHeadquarters || autoExternal) || mode.value === 'oneToOne');
     const auditField = select([...path,'auditEnabled'],audit,'是否开启下发审核',[
       emptyOption('请选择'),
       {value:'enabled',label:'开启 · 管理员审核后下发'},
@@ -1131,11 +1130,12 @@
       emptyOption(targets.length ? '请选择接收系统' : '暂无可用的接收系统'),...includeStoredOption(targets,handling.deliveryTargetId)
     ],'delivery-application');
     const internal = targetType === 'internalTenant';
-    const auditHelp = audit === 'enabled' ? '由负责坐席提交管理员审核，审核通过后下发。' :
-      audit === 'disabled' ? (external ? '外部系统自动下发支持 1 发 1，条件命中且接收系统可用时自动执行。' :
-        internal ? '负责坐席选择接收租户后直接下发。' : '') : '';
-    const targetHelp = internal ? (storeToHeadquarters ? '门店仅可下发至同品牌总部。' :
-      '按本轮意向门店匹配接收租户。1 发 1 固定匹配目标；1 发多必须包含该目标，再明确选择额外租户。') : '';
+    const auditHelp = audit === 'enabled' ? '目标齐备后由负责坐席提审，管理员通过后发送。' :
+      audit === 'disabled' ? '目标和必需字段齐备后自动提交。' : '';
+    const targetHelp = internal ? (context.scope.tenant.organization === '门店' ?
+      '向同品牌总部交接一次，保留本轮所选门店明细。' : '按本轮所选门店逐一匹配有权接收的租户。') :
+      external ? '向选定的接收系统提交本轮门店编码。' : '';
+    const oldMode=catalog.deliveryModes.find(mode=>mode.value===handling.deliveryMode);
     return '<section class="sc-block sc-delivery-behavior" aria-label="' + e(deliveryType.label + '办理') +
       '" data-config-delivery-behavior="' + e(deliveryType.value) + '">' +
       '<h4>下发办理</h4><div class="sc-grid">' +
@@ -1144,10 +1144,53 @@
         {value:'externalSystem',label:'外部系统'},
         {value:'internalTenant',label:'内部租户'}
       ],'delivery-target-type') +
-      select([...path,'deliveryMode'],handling.deliveryMode || '','下发方式',[emptyOption('请选择'),...modes]) +
       auditField + (external ? targetField : '') + '</div>' +
-      (auditHelp || targetHelp ? '<p class="sc-note" data-config-delivery-help>' + e(targetHelp + auditHelp) + '</p>' : '') +
+      (historical ? '<p class="sc-note">历史版本'+(oldMode?' · '+e(oldMode.label):'')+'。已绑定任务沿原版本办理。</p>' :
+        '<p class="sc-note" data-config-delivery-help>'+ e(targetHelp + auditHelp) +
+        ' 规则命中但本轮未选门店时，进入「下发待确认」。</p>') +
       (external ? applicationBindingHint(context,'下发',handling.deliveryTargetId,handling.application,[...path,'application']) : '') + '</section>';
+  }
+
+  function deliveryOutputValueField(path,field,row,readOnly) {
+    const label = '固定下发值';
+    const empty = '请选择';
+    const stored = Array.isArray(row.fixedValue) ? row.fixedValue.join('、') : String(row.fixedValue ?? '');
+    const note = message=>'<div class="sc-field"><span>'+e(label)+'</span><p class="sc-value">'+e(message)+'</p></div>';
+    if (readOnly) return note(stored || '—');
+    if (!field) return note('请先选择下发字段');
+    const valuePath = [...path,'fixedValue'];
+    const selected = row.fixedOptionKeys ?? row.fixedValue;
+    if (field.type==='multiselect') {
+      const emptyLabel = field.options.length ? empty : '暂无启用选项';
+      return standardValuesPicker(valuePath,field.options,selected,label,emptyLabel);
+    }
+    if (field.type==='select' || field.type==='interface') {
+      const choices = field.options || [];
+      const value = standardValue(choices,Array.isArray(selected) ? selected.length===1 ? selected[0] : stored : selected);
+      const emptyLabel = choices.length ? empty : '暂无可选值';
+      return select(valuePath,value,label,[emptyOption(emptyLabel),...includeStoredOption(choices,value,stored)]);
+    }
+    if (field.type==='textarea') {
+      return '<label class="sc-field"><span>'+e(label)+'</span><textarea name="fixedValue" rows="2" maxlength="500" data-config-path="'+
+        pathData(valuePath)+'" placeholder="请输入">'+e(stored)+'</textarea></label>';
+    }
+    const type = {number:'number',date:'date',datetime:'datetime-local'}[field.type] || 'text';
+    return input(valuePath,stored,label,type==='number' ? {type,min:null,max:null,step:'any',placeholder:'请输入'} :
+      {type,max:500,placeholder:'请输入'});
+  }
+
+  function deliveryOutputSourceField(path,field,row,sources,readOnly) {
+    const available = catalog.aiDeliveryOutputSourcesForField(field,sources);
+    const sourceId = row.sourceId || field?.aiDefaultSource || '';
+    const option = available.find(item=>item.value===sourceId);
+    const label = 'AI 结果字段';
+    if (readOnly || option && field?.aiDefaultSource===sourceId) {
+      return '<div class="sc-field"><span>'+e(label)+'</span><p class="sc-value">'+e(row.sourceLabel || option?.label || sourceId || '—')+'</p></div>';
+    }
+    const previous = sourceId && !option && (row.sourceLabel || sources.find(item=>item.value===sourceId)?.label || sourceId);
+    return select([...path,'sourceId'],option?.value || '',label,[emptyOption(available.length ? '请选择' : '暂无可用结果字段'),...available],
+      previous ? 'delivery-output-source' : '') +
+      (previous ? '<p class="sc-note">原配置「'+e(previous)+'」不适用于此字段，请重新选择。</p>' : '');
   }
 
   function deliveryOutputFields(draft,context,kind,channel,readOnly) {
@@ -1158,23 +1201,28 @@
     const path = ['fieldsByChannel',kind,channel];
     const used = new Set(rows.map(row=>row.fieldId));
     const legacyRequired = rows.filter(row=>row.required === true);
-    const missingHint = legacyRequired.length && readOnly ?
-      '此版本的历史必填字段缺值时会拦截下发，其余缺值字段会省略。' :
-      (legacyRequired.length ? '保存新版后，' : '') + '取不到值的字段会省略。';
+    const missingHint = legacyRequired.length && readOnly ? '此版本的必填字段缺值时，暂停下发。' : '本轮没有值的字段会跳过。';
+    const roundLabel = ai ? '使用本轮 AI 结果' : '使用本轮回访填写';
+    const fixedLabel = '每次使用固定值';
     return '<section class="sc-block sc-output-fields" data-config-delivery-output="'+e(channel)+'"><div class="sc-section-head"><h4>下发字段</h4>'+
       (readOnly ? '' : control('添加下发字段','delivery-output-add',path,null,rows.length>=50 || !fields.some(field=>!used.has(field.id))))+
-      '</div><p class="sc-note">指定值留空时，'+(ai ? '从所选的本轮 AI 结果取值。' : '直接取本轮坐席已保存的填写值。')+
-      missingHint+'线索编号和门店由系统处理。</p>'+
+      '</div>'+(rows.length ? '<p class="sc-note">'+missingHint+'</p>' : '')+
       (rows.length ? '' : '<p class="sc-note">'+(fields.length ? '未增配业务字段，保留原有下发映射。' : '当前分类暂无可配置的填写字段。')+'</p>')+
       rows.map((row,index)=>{
         const p=[...path,index];
         const choices=fields.filter(field=>field.id===row.fieldId || !used.has(field.id)).map(field=>({value:field.id,label:field.label}));
-        const fixed=Boolean(String(row.fixedValue ?? '').trim());
+        const field = fields.find(item=>item.id===row.fieldId);
+        const mode = catalog.deliveryOutputValueMode(row);
+        const fixed = mode==='fixed';
+        const canSetFixed = field?.type!=='interface' && field?.options?.length!==0;
+        const modes = [{value:'round',label:roundLabel},...(canSetFixed || fixed ? [{value:'fixed',label:fixedLabel}] : [])];
+        const modeField = readOnly || !canSetFixed && !fixed ?
+          '<div class="sc-field"><span>取值方式</span><p class="sc-value">'+e(fixed ? fixedLabel : roundLabel)+'</p></div>' :
+          select([...p,'valueMode'],mode,'取值方式',modes,'delivery-output-value-mode');
         return '<div class="sc-output-row" data-config-delivery-output-row><div class="sc-grid">'+
           select([...p,'fieldId'],row.fieldId,'下发字段',[emptyOption('请选择填写字段'),...includeStoredOption(choices,row.fieldId,row.label)],'delivery-output-field')+
-          input([...p,'fixedValue'],row.fixedValue,'指定下发值（选填）',{max:500,placeholder:'留空取本轮结果'})+
-          (ai ? select([...p,'sourceId'],row.sourceId,'留空时的 AI 取数来源',
-            [emptyOption(fixed ? '已指定值，可不选' : '请选择本轮 AI 来源'),...includeStoredOption(sources,row.sourceId,row.sourceLabel)]) : '')+
+          (field || readOnly ? modeField + (fixed ? deliveryOutputValueField(p,field,row,readOnly) :
+            ai ? deliveryOutputSourceField(p,field,row,sources,readOnly) : '') : '')+
           '</div>'+(readOnly?'':'<div class="sc-output-row-tools">'+
             control('移除','remove',path,index,false,'移除下发字段 '+(index+1))+'</div>')+'</div>';
       }).join('')+'</section>';
@@ -1182,8 +1230,7 @@
 
   function deliveryRules(draft,readOnly,context) {
     const fields = catalog.deliveryRuleFieldsFor(context,draft.categoryId);
-    const aiFields = catalog.aiDeliveryRuleFieldsFor(context,draft.categoryId);
-    const aiSource = catalog.aiDeliveryOptions(context,draft.categoryId);
+    const aiFields = catalog.aiDeliveryRuleFieldsFor(context,draft.categoryId,{includeLegacyLeadStatus:true});
     const tabs = deliveryChannelTabs.get(draft) || {};
     function group(label,path,rules,directory,isAI=false) {
       const channel = isAI ? 'ai' : 'manual';
@@ -1191,9 +1238,7 @@
       const selected = tabs[kind] || 'manual';
       return '<div class="sc-block" data-config-delivery-mode="' + channel + '"' + (readOnly || channel===selected?'':' hidden') + '><div class="sc-section-head">' +
         '<h4>' + (readOnly?e(label)+' · ':'') + '下发条件</h4>' + (readOnly?'':control('添加下发规则','delivery-rule',path)) + '</div>' +
-        (isAI ? '<p class="sc-note">条件使用当前租户类型和二级分类的中台标签。话单标签按模板保存时的映射判定。' +
-          (aiSource.status==='unavailable' ? e(aiSource.reason || '中台标签配置暂不可读取。') : '') +
-          '状态和时长取本轮 AI 话单，缺值不会按 0 秒处理。</p>' : '') +
+        (isAI ? '<p class="sc-note">回访结果和呼叫时长取自本轮 AI 话单，意向等级取自本轮 AI 返回值。</p>' : '') +
         (rules.length ? '' : '<p class="sc-note">暂无规则。</p>') +
         rules.map((rule,index)=>deliveryRule(rule,[...path,index],index,rules.length,label,directory)).join('') +
         deliveryOutputFields(draft,context,kind,channel,readOnly) + '</div>';
@@ -1211,7 +1256,7 @@
             '" aria-pressed="'+String((tabs[value]||'manual')===key)+'">'+e(title)+'</button>').join('') + '</div>') +
           group('人工外呼／预外呼',['criteria',value],draft.criteria?.[value] || [],fields) +
           group('AI 外呼',['aiCriteria',value],draft.aiCriteria?.[value] || [],aiFields,true) +
-          deliveryBehaviorFields(handling,context,type) + '</section>';
+          deliveryBehaviorFields(handling,context,type,readOnly && draft.dispatchScope!=='roundIntentStores') + '</section>';
       }).join('');
   }
 
@@ -1223,6 +1268,7 @@
 
   function deliveryRuleFields(rule,path,fields) {
     const conditionPath = [...path,'conditions'];
+    const selectableFields = fields.filter(field=>field.key!==catalog.aiLeadStatusKey);
     return '<div class="sc-grid">' + select([...path,'logic'],rule.logic ?? 'and','条件关系',ruleLogic) +
       '</div><div class="sc-condition-list">' +
       rule.conditions.map((condition,position) => {
@@ -1234,24 +1280,27 @@
           catalog.deliveryConditionFields.find(item => item.key === condition.field));
         const duration = condition.field===catalog.aiDurationKey;
         const multi = !duration && Boolean(available || Array.isArray(condition.value));
-        const valuesField = condition.aiTagOptions?.length && Array.isArray(field?.options) ? {...field,
-          options:[...field.options,...condition.aiTagOptions.filter(tag=>!field.options.some(item=>item.value===tag.value))
+        const savedOptions=condition.aiTagOptions || condition.aiValueOptions?.filter(item=>
+          (Array.isArray(condition.value)?condition.value:[condition.value]).includes(item.value));
+        const valuesField = savedOptions?.length && Array.isArray(field?.options) ? {...field,
+          options:[...field.options,...savedOptions.filter(tag=>!field.options.some(item=>item.value===tag.value))
             .map(tag=>({...tag,label:tag.label+'（原配置）'}))]} : field;
-        const choices = fields.filter(item =>
+        const choices = selectableFields.filter(item =>
           item.key===catalog.aiDurationKey || !rule.conditions.some((other,at) => at !== position && other.field === item.key))
           .map(item => ({value:item.key,label:item.label}));
         return '<div class="sc-condition-row"' + (multi ? ' data-config-multi-row' : '') + '>' +
           select([...row,'field'],condition.field,'条件字段',includeStoredOption(choices,condition.field,condition.followupLabel || field?.label),
             'delivery-condition-field','field',isAI ? (legacyTag ? '供应商标签集' :
-              condition.field===catalog.aiCentralTagKey ? '中台标签集' : '本轮 AI 话单') :
+              condition.field===catalog.aiCentralTagKey ? '中台标签集' :
+              [catalog.aiIntentLevelKey,catalog.aiLeadStatusKey].includes(condition.field) ? '本轮 AI 返回值' : '本轮 AI 话单') :
               available?.followupKey ? '本轮填写字段' : available ? '本轮通话' : '') +
           (duration ? select([...row,'operator'],condition.operator,'比较方式',catalog.aiDurationOperators) :
             '<div class="sc-field"><span>比较方式</span><p class="sc-value" data-config-delivery-operator>等于</p></div>') +
-          (duration ? input([...row,'value'],condition.value,'通话时长（秒）',{type:'number',min:0,max:Number.MAX_SAFE_INTEGER,inputMode:'numeric'}) :
+          (duration ? input([...row,'value'],condition.value,'呼叫时长（秒）',{type:'number',min:0,max:Number.MAX_SAFE_INTEGER,inputMode:'numeric'}) :
             conditionValueField([...row,'value'],valuesField,condition.value,multi)) +
           control('移除','remove',conditionPath,position,false,'移除条件 ' + (position + 1)) + '</div>';
       }).join('') + '<div class="sc-inline-tools">' +
-      control('添加条件','condition-delivery',conditionPath,null,!nextDeliveryField(fields,rule.conditions)) +
+      control('添加条件','condition-delivery',conditionPath,null,!nextDeliveryField(selectableFields,rule.conditions)) +
       '</div></div>';
   }
 
@@ -2365,8 +2414,8 @@
     const labels = Array.from(picker.querySelectorAll('[data-config-standard-option]:checked'))
       .map(option => option.closest('label').textContent.trim());
     const summary = picker.querySelector('[data-config-multivalue-summary]');
-    summary.textContent = summary.title = valuePickerText(labels);
-    picker.querySelector('summary').setAttribute('aria-label','标准值 ' + summary.textContent);
+    summary.textContent = summary.title = valuePickerText(labels,picker.dataset.configPickerEmpty);
+    picker.querySelector('summary').setAttribute('aria-label',(picker.dataset.configPickerLabel || '标准值') + ' ' + summary.textContent);
     const count = picker.querySelector('[data-config-multivalue-count]');
     count.textContent = labels.length + ' 项';
     count.hidden = labels.length < 2;
@@ -2559,10 +2608,13 @@
       const element = event.target;
       if (!element.dataset.configPath || element.dataset.configReactive) return;
       const path = JSON.parse(element.dataset.configPath);
-      const keepBlank = ['coldWindowDays','windowMinutes'].includes(path.at(-1)) && element.value === '';
+      const fixedValue = path[0]==='fieldsByChannel' && path.at(-1)==='fixedValue';
+      const keepBlank = fixedValue || element.value === '' && (['coldWindowDays','windowMinutes'].includes(path.at(-1)) ||
+        path[0]==='aiCriteria' && path.at(-1)==='value');
       const value = element.type === 'checkbox' ? element.checked :
         element.type === 'number' && !keepBlank ? Number(element.value) : element.value;
       if (path[0] === 'handlingByKind') initializeDeliveryHandling(view.draft)[path[1]] ||= emptyDeliveryHandling();
+      if (fixedValue) delete pathValue(view.draft,path.slice(0,-1)).fixedOptionKeys;
       setPath(view.draft,path,value);
       if (path.at(-1)==='value' || typeof path.at(-1)==='number' && path.at(-2)==='value') {
         reflectColdCallback(element,path.at(-1)==='value' ? path : path.slice(0,-1));
@@ -2609,6 +2661,9 @@
           .map(input => input.value);
         const path = JSON.parse(element.dataset.configValues);
         pathValue(view.draft,path.slice(0,-1)) || setPath(view.draft,path.slice(0,-1),{});
+        if (path[0]==='fieldsByChannel' && path.at(-1)==='fixedValue') {
+          delete pathValue(view.draft,path.slice(0,-1)).fixedOptionKeys;
+        }
         setPath(view.draft,path,values);
         const picker = element.closest?.('[data-config-multivalue]');
         if (picker) updateValuePicker(picker);
@@ -2662,20 +2717,19 @@
         parent.operator = 'equal';
         delete parent.aiTagOptions;
         delete parent.centralTagAliases;
-      } else if (reactive === 'delivery-target-type' || reactive === 'delivery-audit') {
-        if (reactive === 'delivery-target-type') {
-          parent.deliveryTargetId = '';
-          delete parent.application;
-        }
-        const headquartersOnly = parent.deliveryTargetType === 'internalTenant' && view.context.scope.tenant.organization === '门店';
-        const autoExternal = parent.deliveryTargetType === 'externalSystem' &&
-          [false,'disabled'].includes(parent.auditEnabled);
-        if ((headquartersOnly || autoExternal) && parent.deliveryMode === 'oneToMany') {
-          parent.deliveryMode = 'oneToOne';
-        }
+        delete parent.aiValueOptions;
+        delete parent.taskValueAliases;
+      } else if (reactive === 'delivery-target-type') {
+        parent.deliveryTargetId = '';
+        delete parent.application;
       } else if (reactive === 'delivery-output-field') {
+        parent.valueMode = 'round';
         parent.fixedValue = '';
+        delete parent.fixedOptionKeys;
         parent.sourceId = '';
+        delete parent.sourceLabel;
+      } else if (reactive === 'delivery-output-source') {
+        delete parent.sourceLabel;
       } else if (reactive === 'direct-delivery-value-field') {
         delete parent.label;
       } else if (reactive === 'direct-delivery-target-type') {

@@ -345,6 +345,7 @@
   if(module?.html){
     const catalogHtml=window.DReview21BusinessFamilies.adapt(adaptCatalog(module.html));
     module.html=window.DReview21DccFollowupFields.adapt(window.DReview21FoundationFields.adapt(catalogHtml));
+    module.html=window.DCustomerFollowupSummary.adaptCatalog(module.html);
     module.html=window.DDependencyScenarioSettings.adapt(module.html);
     module.html=module.html.replace('</head>',`<style>
       .business-config-page .platform-table th:nth-child(2),

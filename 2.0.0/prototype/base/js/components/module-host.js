@@ -173,7 +173,12 @@
     setTemplateEditorFullscreen(false);Object.values(frames).forEach(f=>{f.hidden=true;f.classList.remove('d-native-inline');f.style.top='';f.style.height='';});inlineSlot=null;currentKind='';}
   function open(id,filters,options){
     let target=map[id];if(!target||!DSession.allowed(id))return false;
-    if(id==='PAGE-2204'&&DSession.regulation()?.pages.includes(id))target={kind:'cloud',route:'business-records'};
+    if(id==='PAGE-2204'){
+      const regulation=DSession.regulation();
+      if(regulation?.pages.includes(id)&&!regulation.tenantIds.includes(DSession.context().scope.tenant?.id)){
+        target={kind:'cloud',route:'business-records'};
+      }
+    }
     if(DSession.needsTenant(id)){
       hide();const node=document.getElementById('app');node.hidden=false;node.innerHTML='<section class="platform-page"><h1>'+DUI.esc(DSession.page(id).name)+'</h1><p>当前品牌暂无可用租户，请先在租户管理中新增或关联租户。</p></section>';return true;
     }
@@ -830,6 +835,14 @@
   function warmOutboundTasks(context,kind){
     return warmOutboundModule(outboundTaskContext(context,kind),kind.module);
   }
+  function aiResultDictionary(items,key){
+    const intentNames={HIGH:'高意向',MID:'中意向',LOW:'低意向'};
+    return (items?.[key] || []).filter(row=>row.status==='启用' && row.code && row.name).sort((a,b)=>a.order-b.order).map(row=>{
+      const longName=key==='INTENT_LEVEL' ? intentNames[row.code] : '';
+      const label=longName && row.name+'意向'===longName ? longName : row.name;
+      return {value:row.code,label,aliases:[...new Set([row.name,label])]};
+    });
+  }
   function aiDeliveryOptions(context,categoryId) {
     const scope=deliveryTagContext(context);
     const w=frames.ai?.contentWindow, cloud=frames.cloud?.contentWindow;
@@ -839,14 +852,14 @@
     const statuses=uniqueConditionOptions((statusDomain?.statuses||[]).map(item=>({
       label:item.label,aliases:item.label==='无人接听'?[item.value,'未接听']:[item.value]
     })));
-    const empty={tags:[],centralTags:[],statuses};
+    const empty={tags:[],centralTags:[],statuses,intentLevels:[],leadStatuses:[]};
     if(!categoryId)return {...empty,status:'empty',reason:'请选择下发模板的二级分类。'};
-    if(!readyKinds.has('ai')||!readyKinds.has('cloud')){
+    if(!readyKinds.has('cloud')){
       const loading=outboundLoads.has(scope.key+'|ai-delivery')||outboundLoads.has(scope.key+'|ai')||
         outboundLoads.has(scope.key+'|cloud')||!frames.ai||!frames.cloud;
       return {...empty,status:loading?'loading':'unavailable',reason:loading?'正在读取当前租户的中台标签。':'中台标签或业务分类暂时无法读取。'};
     }
-    if(outboundScopeKey(w?.DNativeContext?.context)!==scope.key||outboundScopeKey(cloud?.DNativeContext?.context)!==scope.key){
+    if(outboundScopeKey(cloud?.DNativeContext?.context)!==scope.key){
       return {...empty,status:'unavailable',reason:'账号或租户范围已变化，请重新打开配置。'};
     }
     const catalog=cloud.DAdapter?.readCatalog?.();
@@ -856,6 +869,12 @@
     const category=catalog.rows.filter(row=>DUnifiedCategories.canonical(row.id)===DUnifiedCategories.canonical(categoryId));
     if(category.length!==1||category[0].enabled===false){
       return {...empty,status:'empty',reason:'当前二级分类已停用、失效或无法唯一匹配，请核对模板分类。'};
+    }
+    const dictionary=window.DReview21FoundationDictionary?.read(scope.current.scope.tenant.brandId);
+    empty.intentLevels=aiResultDictionary(dictionary?.items,'INTENT_LEVEL');
+    empty.leadStatuses=aiResultDictionary(dictionary?.items,'INITIAL_LEAD_STATUS');
+    if(!readyKinds.has('ai')||outboundScopeKey(w?.DNativeContext?.context)!==scope.key){
+      return {...empty,status:'loading',reason:'中台标签尚未就绪。'};
     }
     const current=w.DAIConfigStore?.readSavedTags?.();
     if(!current?.ok)return {...empty,status:'unavailable',reason:current?.reason||'AI 标签配置暂时无法读取。'};
@@ -886,7 +905,7 @@
         };
       });
     });
-    return {status:centralTags.length?'ready':'empty',tags,centralTags,statuses,tenantType,sceneId,
+    return {...empty,status:centralTags.length?'ready':'empty',tags,centralTags,tenantType,sceneId,
       ...(centralTags.length?{}:{reason:'当前租户类型「'+organization+'」的「'+category[0].label+'」暂无中台标签，请在「AI 标签配置」核对。'})};
   }
   function readAiDeliveryOptions(context,categoryId){
@@ -1088,13 +1107,6 @@
   function profileHistoryStamp(value){
     return frames.cloud?.contentWindow?.CustomerProfile?.stamp?.(value) ?? -Infinity;
   }
-  function profileVisitIntent(visit){
-    const fields=visit.details&&typeof visit.details==='object'&&!Array.isArray(visit.details)?visit.details:{};
-    const storeValue=fields.intentStore??visit.intentStore, snapshot=visit.intentStoreIdentity;
-    const label=storeValue!=null&&snapshot?.value===storeValue?snapshot.store?.name:'';
-    return {level:fields.intentLevel??visit.intentLevel??'',series:fields.intentCar??fields.intentSeries??visit.intentCar??'',
-      store:label||storeValue||''};
-  }
   function profileSavedVisitFields(visit){
     const details=visit.details&&typeof visit.details==='object'&&!Array.isArray(visit.details)?visit.details:{};
     const snapshot=Array.isArray(visit.detailFields)?visit.detailFields.filter(field=>
@@ -1111,11 +1123,14 @@
       return value==null||value===''||Array.isArray(value)&&!value.length?[]:[[label,value]];
     });
   }
-  function profileTaskHistory(state,record,includeFields=false){
+  function profileTaskHistory(state,record,includeFields=false,enterpriseId=record.enterpriseId,aiOptions={}){
     const saved=Array.isArray(record.followupHistory)?record.followupHistory:[];
     const seen=new Set();
     const visits=saved.slice().reverse().filter(visit=>{
-      if(!visit||typeof visit!=='object'||(visit.taskId&&String(visit.taskId)!==String(record.taskId)))return false;
+      if(!visit||typeof visit!=='object'||visit.draft||visit.isDraft||visit.saved===false||['draft','草稿'].includes(visit.status)||
+         (visit.taskId&&String(visit.taskId)!==String(record.taskId))||
+         (visit.tenant&&visit.tenant!==record.tenant)||(visit.brandId&&visit.brandId!==record.brandId)||
+         (visit.enterpriseId&&enterpriseId&&String(visit.enterpriseId)!==String(enterpriseId)))return false;
       const id=visit.visitId||visit.id;
       if(!id)return true;
       const key=JSON.stringify([visit.roundId||'',String(id)]);
@@ -1124,44 +1139,96 @@
     });
     return visits.map(visit=>({
       result:visit.result||'',note:visit.note||'',at:[visit.at,visit.date].find(value=>profileHistoryStamp(value)!==-Infinity)??'',
-      by:state.seats.find(seat=>seat.tenant===record.tenant&&seat.id===visit.seat)?.name||'',
+      by:visit.operatorName||state.seats.find(seat=>seat.tenant===record.tenant&&seat.id===visit.seat)?.name||'',
       roundId:visit.roundId||'',roundNumber:visit.roundNumber,method:visit.callMode||visit.callType||'',
-      ...(includeFields?{intent:profileVisitIntent(visit),fields:profileSavedVisitFields(visit)}:{})
+      ...(includeFields?{summaryFields:window.DCustomerFollowupSummary.read(record,visit),
+        aiSummary:window.DCustomerFollowupSummary.readAI(record,visit,aiOptions),fields:profileSavedVisitFields(visit)}:{})
     })).sort((a,b)=>profileHistoryStamp(b.at)-profileHistoryStamp(a.at));
   }
-  function profileTaskDeliveries(record,tenantId,ledger,ownTask){
-    const delivery=record.skynet?.delivery;
-    if(delivery?.status!=='已下发'||!delivery.sentAt||!delivery.roundId||
-       delivery.taskId!==record.taskId||delivery.roundId!==record.skynet.roundId)return [];
+  function profileLinkedReceipts(record,receipts){
+    return receipts.filter(receipt=>receipt?.tenant===record.tenant&&receipt.brandId===record.brandId&&
+      receipt.taskId===record.taskId&&String(receipt.recordId)===String(record.id||record.taskId));
+  }
+  function profileDispatchTargets(delivery,ledgerRows){
+    const saved=Array.isArray(delivery.targets)&&delivery.targets.length?delivery.targets:
+      delivery.target?[delivery.target]:[];
+    const key=target=>target?.id?JSON.stringify([target.type||'',target.id]):'';
+    if(!saved.length)return ledgerRows.length?ledgerRows:[{}];
+    return saved.map(target=>{
+      const targetKey=key(target);
+      const matches=targetKey?ledgerRows.filter(row=>key(row.target)===targetKey):[];
+      return matches.length===1?{...matches[0],target:{...target,...matches[0].target}}:{target};
+    });
+  }
+  function profileDispatchRecords(record,delivery,tenantId,ledger,ownTask,receipts,uniqueSendTime){
     const service=window.DSkynetDeliveryRecords;
     const exact=ledger.filter(row=>row.senderTenantId===tenantId&&row.taskId===record.taskId&&
       row.roundId===delivery.roundId&&row.sentAt===delivery.sentAt);
-    const own=ownTask&&!exact.length?service?.forResponsibleSeat?.(record.taskId,delivery.roundId)?.rows||[]:[];
-    const targets=exact.length?exact:own.length?own:
-      (Array.isArray(delivery.targets)&&delivery.targets.length?delivery.targets.map(target=>({target})):
-       delivery.target?[{target:delivery.target}]:[{}]);
+    const own=ownTask&&!exact.length&&delivery.roundId===record.skynet?.roundId&&
+      delivery.sentAt===record.skynet?.delivery?.sentAt?
+      service?.forResponsibleSeat?.(record.taskId,delivery.roundId)?.rows||[]:[];
+    const targets=profileDispatchTargets(delivery,exact.length?exact:own);
     const onlyTarget=targets.length===1;
     const fields=values=>values&&typeof values==='object'&&!Array.isArray(values)?Object.entries(values):[];
     const savedLeads=Array.isArray(delivery.leads)?delivery.leads:[];
     return targets.map(row=>{
-      const store=row.storeName||delivery.directStore?.name||(!onlyTarget?'':delivery.storeMatch?.storeName||'');
+      const match=row.target?.storeMatch;
+      const selectedStores=row.selectedStores || (row.target && service?.targetStoreDetails?.(delivery,row.target));
+      const describeStores=list=>list.map(s=>s.name && s.name!==s.code?s.name+'（'+s.code+'）':s.code).join('、');
+      const store=selectedStores ? describeStores(selectedStores) : row.storeName||match?.storeName||delivery.directStore?.name||(!onlyTarget?'':delivery.storeMatch?.storeName||'');
       const name=row.target?.label||row.target?.name||(onlyTarget?delivery.targetLabel:'')||store||row.target?.id||'目标未记录';
-      const status=row.status&&service?.statusLabel?service.statusLabel(row):'已下发 · 回执待核';
-      const payloads=savedLeads.filter(lead=>row.target?.type==='externalSystem'&&onlyTarget||
-        row.storeCode&&lead.storeId===row.storeCode||row.target?.id&&lead.storeId===row.target.id)
-        .map(lead=>({leadCode:lead.localLeadCode||lead.sourceLeadCode||'',store:lead.storeName||lead.storeId||'',
+      const status=row.status&&row.target&&service?.statusLabel?service.statusLabel(row):'已下发 · 回执待核';
+      const storeCode=row.storeCode||match?.storeCode;
+      const storesForLead=lead=>(selectedStores || []).filter(s=>(lead.storeCodes || [lead.storeId]).includes(s.code));
+      const payloads=savedLeads.filter(lead=>selectedStores ? storesForLead(lead).length :
+        row.target?.type==='externalSystem'&&onlyTarget||storeCode&&lead.storeId===storeCode||row.target?.id&&lead.storeId===row.target.id)
+        .map(lead=>({leadCode:lead.localLeadCode||lead.sourceLeadCode||'',store:selectedStores?describeStores(storesForLead(lead)):lead.storeName||lead.storeId||'',
           fields:fields(lead.mappedFields)}));
+      if(!savedLeads.length&&row.target?.type==='internalTenant') {
+        const seen=new Set();
+        for(const receipt of receipts) {
+          const sent=receipt.leadDelivery;
+          const mapped=fields(sent?.mappedFields);
+          if(sent?.status!=='已下发'||sent.sentAt!==delivery.sentAt||!Array.isArray(sent.receiverTenantIds)||
+             !sent.receiverTenantIds.includes(row.target.id)||!mapped.length)continue;
+          const plan=receipt.deliveryPlan;
+          const sameSend=plan?.status==='已下发'&&plan.sentAt===sent.sentAt;
+          if((sent.taskId&&sent.taskId!==delivery.taskId)||(sent.roundId&&sent.roundId!==delivery.roundId)||
+             (sameSend&&(plan.taskId!==delivery.taskId||plan.roundId!==delivery.roundId))||
+             (!sent.roundId&&!sameSend&&!uniqueSendTime))continue;
+          const lead={leadCode:receipt.localLeadCode||receipt.sourceLeadCode||receipt.originalKey||'',
+            store:sent.storeName||store,fields:mapped};
+          const key=JSON.stringify([receipt.sourceApplicationId,lead]);
+          if(seen.has(key))continue;
+          seen.add(key);payloads.push(lead);
+        }
+      }
       return {roundId:delivery.roundId,at:delivery.sentAt,target:name,store,
         mode:row.modeLabel||delivery.modeLabel||'',template:row.templateName||delivery.templateName||'',
         templateVersion:row.templateVersion||delivery.templateVersion||'',
         status,requestId:row.requestId||'',receiptId:row.receiptId||'',payloads,
-        fields:savedLeads.length?[]:fields(delivery.mappedFields)};
+        fields:savedLeads.length||payloads.length||!onlyTarget?[]:fields(delivery.mappedFields)};
     });
+  }
+  function profileTaskDeliveries(record,tenantId,ledger,ownTask,receipts=[]){
+    const sends=new Map();
+    const current=record.skynet?.delivery;
+    const candidates=receipts.map(receipt=>receipt.deliveryPlan);
+    if(current?.roundId===record.skynet?.roundId)candidates.push(current);
+    for(const delivery of candidates) {
+      if(delivery?.status!=='已下发'||!delivery.roundId||delivery.taskId!==record.taskId||
+         profileHistoryStamp(delivery.sentAt)===-Infinity)continue;
+      sends.set(JSON.stringify([delivery.roundId,delivery.sentAt]),delivery);
+    }
+    const counts=new Map();
+    for(const {sentAt} of sends.values())counts.set(sentAt,(counts.get(sentAt)||0)+1);
+    return [...sends.values()].sort((a,b)=>profileHistoryStamp(b.sentAt)-profileHistoryStamp(a.sentAt))
+      .flatMap(delivery=>profileDispatchRecords(record,delivery,tenantId,ledger,ownTask,receipts,counts.get(delivery.sentAt)===1));
   }
   function currentCustomerProfileWork(){
     try{
       const access=customerProfileAccess(),c=access.context;
-      const tenantId=c.scope.id,enterpriseId=String(c.scope.tenant.enterpriseId||'');
+      const tenantId=c.scope.id,enterpriseId=String(c.scope.tenant.enterpriseId||''),brandId=c.scope.tenant.brandId;
       const review=window.DReview21,operations=window.DReview21Operations;
       const own=review?.canUseWorkbench(c)&&DSession.allowed('PAGE-2202',c);
       const admin=operations?.canView(c);
@@ -1169,22 +1236,48 @@
       const kinds=own||assignments?['NURTURE_TASK']:[];
       if(!kinds.length)return {status:'not-applicable',data:{rows:[],kinds}};
       const state=review?.state({reload:true});
-      if(!enterpriseId||state?.tenant!==tenantId)return {status:'loading',data:{rows:[],kinds}};
+      if(!enterpriseId||!brandId||state?.tenant!==tenantId||!Array.isArray(state.records)||!review.isLatest(state))
+        return {status:'loading',data:{rows:[],kinds}};
 
+      const native=frames.cloud?.contentWindow;
+      const currentScope=outboundScopeKey(c);
+      const sameNative=Boolean(currentScope&&outboundScopeKey(native?.DNativeContext?.context)===currentScope);
+      const nativeCalls=sameNative&&access.callsAllowed ?
+        (native.CloudCallData?.calls || []).filter(row=>native.AppState?.authorizeObject?.('',row)===true) : [];
+      const statusDomain=sameNative&&native.DFlowStatusDomains?.find(item=>item.id==='DCC_LOCAL_LABEL');
+      const dictionary=access.callsAllowed&&window.DReview21FoundationDictionary?.read(brandId);
+      const aiOptions={allowed:access.callsAllowed,enterpriseId,stamp:profileHistoryStamp,
+        calls:access.callsAllowed?[...(state.callRecords || []),...(state.qualityCallAttempts || []),...nativeCalls]:[],
+        intentLevels:aiResultDictionary(dictionary?.items,'INTENT_LEVEL'),
+        statuses:statusDomain?.statuses || [],
+        normalizeStatus:sameNative?native.DFlowNormalizeStatus:undefined};
       const rows=[];
       const ledger=assignments&&window.DSkynetDeliveryRecords?.canView('sent')?
         window.DSkynetDeliveryRecords.list('sent').rows||[]:[];
-      const seatName=id=>state.seats.find(seat=>seat.id===id)?.name||'';
-      for(const record of state.records) {
-        if(record?.tenant!==tenantId||!record.taskId||!record.phone)continue;
-        const ownTask=own&&state.seatId&&record.ownerId===state.seatId;
+      const scopedSeats=(state.seats||[]).filter(seat=>seat.tenant===tenantId&&(!seat.brandId||seat.brandId===brandId));
+      const boundSeats=own?scopedSeats.filter(seat=>seat.id===state.seatId&&seat.accountId===c.account.id&&
+        seat.enabled===true&&seat.bindingState==='已关联'):[];
+      const seatName=id=>scopedSeats.find(seat=>seat.id===id)?.name||'';
+      const records=state.records.filter(record=>record?.tenant===tenantId&&record.taskId&&
+        (!record.enterpriseId||String(record.enterpriseId)===enterpriseId)&&
+        (record.skynet?record.brandId===brandId:!record.brandId||record.brandId===brandId));
+      const taskCounts=new Map();
+      for(const record of records)taskCounts.set(record.taskId,(taskCounts.get(record.taskId)||0)+1);
+      for(const record of records) {
+        if(!record.phone||taskCounts.get(record.taskId)!==1)continue;
+        const ownTask=boundSeats.length===1&&record.ownerId===boundSeats[0].id;
         if(!ownTask&&!assignments)continue;
-        const history=profileTaskHistory(state,record,true);
+        const history=profileTaskHistory(state,record,true,enterpriseId,aiOptions);
         const taskAt=[record.createdAt,record.skynet?.internalHandoff?.taskCreatedAt,record.receivedAt]
           .find(value=>profileHistoryStamp(value)!==-Infinity)??'';
         const kind='NURTURE_TASK',recordId=String(record.id||record.taskId),taskId=String(record.taskId);
-        const receipts=(state.skynetReceipts||[]).filter(receipt=>receipt?.tenant===tenantId&&
-          receipt.brandId===c.scope.tenant.brandId&&receipt.taskId===taskId&&String(receipt.recordId)===recordId);
+        const receipts=profileLinkedReceipts(record,state.skynetReceipts||[]);
+        const deliveries=profileTaskDeliveries(record,tenantId,ledger,ownTask,receipts);
+        const delivery=record.skynet?.delivery;
+        const pendingStates=['待下发','待下发审核','下发待确认','下发待核对'];
+        const pending=delivery?.taskId===record.taskId&&delivery.roundId===record.skynet?.roundId&&pendingStates.includes(delivery.status)?
+          delivery.status:pendingStates.includes(record.taskStatus)?record.taskStatus:'';
+        const version=record.skynet?.assignmentRuleVersion;
         rows.push({
           kind,recordId,code:taskId,
           relatedCode:record.originalKey||'',tenantId,enterpriseId,phone:record.phone,name:record.name||'',
@@ -1194,9 +1287,9 @@
           sourceReceivedAt:record.receivedAt||'',
           category:record.category||'',owner:seatName(record.ownerId),
           status:record.taskStatus||'',
-          taskAt,history,deliveries:profileTaskDeliveries(record,tenantId,ledger,ownTask),
+          taskAt,history,deliveries,deliveryStatus:pending||(deliveries.length?'已下发':'未记录'),
           assignmentRule:[record.skynet?.assignmentRuleName||record.skynet?.assignmentRuleId,
-            record.skynet?.assignmentRuleVersion?'v'+record.skynet.assignmentRuleVersion:''].filter(Boolean).join(' '),
+            version?'v'+String(version).replace(/^v/i,''):''].filter(Boolean).join(' '),
           nextAt:record.nextAt||'',updatedAt:record.updatedAt||history[0]?.at||taskAt||record.assignedOn||'',
           sourceRef:{kind,recordId,taskId,tenantId,enterpriseId}
         });
@@ -1224,7 +1317,8 @@
       const [record]=records;
       const {history,deliveries}=matches[0];
       const fields=DReview21Operations.taskDetailFields(state,record,record.ownerId);
-      fields.push(['外呼方式',record.requiredMode],['下次回访',record.nextAt?.replace('T',' ')||'未安排']);
+      fields.push(['外呼方式',record.requiredMode],['下次回访',record.nextAt?.replace('T',' ')||'未安排'],
+        ['下发进展',matches[0].deliveryStatus]);
       return importClone({ok:true,data:{fields,history,deliveries}});
     }catch(error){return {ok:false,message:error.message||'当前培育任务无法打开。'};}
   }

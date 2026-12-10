@@ -2,7 +2,7 @@
   'use strict';
 
   const page = {id:'PAGE-21008',route:'nurture-task-assignment',name:'分配审核',
-    description:'按分配场景查看任务、指派本租户坐席，或核对待管理员判断的下发任务。'};
+    description:'统一查看人工外呼与下发办理的待分配任务，指派本租户坐席，或处理企微分配及待管理员判断的任务。'};
   const workbench = DNav.pages.findIndex(page=>page.id==='PAGE-2202');
   const seatPage = DNav.pages[workbench];
   DNav.areaAliases['管理员工作台'] = seatPage.area;
@@ -32,8 +32,11 @@
     .op-nurture-page .filter-panel.op-filter .field :is(input,select){flex:1 1 0;min-width:60px;max-width:none;width:0}
     .op-nurture-page .filter-panel.op-filter .filter-actions{flex:0 0 auto;margin-left:auto}
     .op-nurture-page .list-toolbar,.op-nurture-page .toolbar-secondary{flex-wrap:wrap}
+    .op-assignment-sample-type{display:flex;align-items:center;gap:8px;color:var(--ui-text-secondary,#595959);font-size:12px}
+    .op-assignment-sample-type .form-select{width:auto;min-width:112px}
     .op-assignment-tabs{overflow-x:auto;white-space:nowrap}
     .op-assignment-tabs .platform-tab{flex:0 0 auto}
+    .op-nurture-table{min-width:1440px;table-layout:auto}
     .op-nurture-table :is(th,td){white-space:nowrap}
     .op-nurture-table .op-wait-reason{white-space:normal;min-width:125px}
     .op-nurture-table td>small{display:block;margin-top:4px}
@@ -44,8 +47,10 @@
   `;
   const entries = new WeakMap();
   let pendingTask;
-  const assignmentStatuses = [['待分配','人工外呼待分配'],['待指定','企微待指定'],['待改派','企微待改派'],['待下发','下发坐席待指派'],['待管理员判断','待管理员判断']];
+  const assignmentStatuses = [['待分配','待分配'],['待指定','企微待指定'],['待改派','企微待改派'],['待管理员判断','待管理员判断']];
   const assignmentLabels = new Map(assignmentStatuses);
+  const assignmentTypes = new Map([['待分配','人工外呼'],['待下发','下发办理']]);
+  const assignmentTab = status => status==='待下发' ? '待分配' : status;
   const e = value => DUI.esc(String(value??''));
   const statusTone = {待分配:'warning',待指定:'warning',待改派:'warning',待下发:'processing',待管理员判断:'warning'};
   const available = (value,fallback='—') => value==null||value==='' ? fallback : value;
@@ -83,29 +88,32 @@
 
   function filteredRows(entry,rows) {
     const keyword = entry.filters.keyword.toLowerCase();
-    return rows.filter(({task,batchId,localLeadCode,status})=>status===entry.tab &&
+    return rows.filter(({task,batchId,localLeadCode,status})=>assignmentTab(status)===entry.tab &&
       (!keyword || [task.name,task.phone,task.taskId,task.originalKey,task.smartCode,task.category,task.source,
-        task.skynet?.roundId,task.skynet?.processing?.method,task.skynet?.processing?.destination,batchId,localLeadCode]
+        task.skynet?.roundId,task.skynet?.processing?.method,task.skynet?.processing?.destination,batchId,localLeadCode,assignmentTypes.get(status)]
         .join(' ').toLowerCase().includes(keyword)));
   }
 
   function columns(entry) {
     const {state} = entry;
     const customer = [['客户',({task})=>task.name],['联系电话',({task})=>task.phone]];
-    return [['导入批次',row=>row.batchId],['本地线索编码',row=>row.localLeadCode],['任务 ID',({task})=>task.taskId],
-      ...customer,['业务分类',({task})=>task.category],['分配状态',row=>row.status],
+    const handling = entry.tab==='待分配' ? ['办理类型',({status})=>assignmentTypes.get(status)] :
       ['处理去向',({status})=>{
         if (status==='待指定') return '指定企微坐席';
         if (status==='待改派') return '改派企微坐席';
-        if (status==='待下发') return '指派下发坐席';
         if (status==='待管理员判断') return '核对转 AI 后是否下发';
         return '指派人工外呼坐席';
-      }],
+      }];
+    return [['导入批次',row=>row.batchId],['本地线索编码',row=>row.localLeadCode],['任务 ID',({task})=>task.taskId],
+      ...customer,['业务分类',({task})=>task.category],['分配状态',row=>row.task.skynet?.delivery?.dispatchScope==='roundIntentStores' && row.status==='待下发' ?
+        row.task.skynet.delivery.status : row.status],
+      handling,
       ['跟进坐席',({task})=>seatName(state,task.ownerId)],
       ['等待原因',({task})=>ops().waitReason(state,task)||task.waitReason]];
   }
 
   function switchAssignmentTab(entry, tab) {
+    tab=assignmentTab(tab);
     if (entry.tab===tab || !assignmentLabels.has(tab)) return;
     const {page,filters,filterDraft} = entry;
     entry.tabViews.set(entry.tab,{page,filters,filterDraft});
@@ -116,7 +124,7 @@
     return '<div class="platform-tabs op-assignment-tabs" role="tablist" aria-label="分配场景">'+
       assignmentStatuses.map(([status,label],index)=>{
         const selected = status===entry.tab;
-        const count = rows.filter(row=>row.status===status).length;
+        const count = rows.filter(row=>assignmentTab(row.status)===status).length;
         return `<button type="button" id="op-assignment-tab-${index}" class="platform-tab${selected?' active':''}"
           role="tab" aria-selected="${selected}" aria-controls="op-assignment-list" tabindex="${selected?'0':'-1'}"
           data-assignment-tab="${e(status)}">${e(label)} <span class="op-pill" aria-hidden="true">${count}</span></button>`;
@@ -144,7 +152,8 @@
   }
 
   function listSignature(state,rows) {
-    return JSON.stringify([rows,state.seats,state.seatModes,state.schedules,state.shiftCatalogHistory,state.shiftHours]);
+    const {status,hours} = window.DSkynetSeatAssignment.workWindow(state);
+    return JSON.stringify([rows,state.today,status,hours,state.seats,state.seatModes,state.schedules,state.shiftCatalogHistory,state.shiftHours]);
   }
 
   function draw(entry,rows=taskRows(entry)) {
@@ -180,10 +189,11 @@
     const tabIndex = assignmentStatuses.findIndex(([status])=>status===entry.tab);
     host.innerHTML = `${assignmentTabs(entry,rows)}<div id="op-assignment-list" role="tabpanel" aria-labelledby="op-assignment-tab-${tabIndex}">
       <form class="filter-panel op-filter" data-rtl-region="filters" aria-label="${e(heading)}筛选">
-      <label class="field"><span>搜索任务</span><input class="form-control" type="search" name="keyword" placeholder="批次、线索、任务 ID、客户或电话" value="${e(filters.keyword)}"></label>
+      <label class="field"><span>搜索任务</span><input class="form-control" type="search" name="keyword" placeholder="批次、线索、任务、客户、电话或办理类型" value="${e(filters.keyword)}"></label>
       <div class="filter-actions"><button class="btn btn-primary" type="submit">查询</button><button class="btn" type="button" data-reset>重置</button></div></form>
       <div class="table-card"><div class="list-toolbar" data-rtl-region="toolbar"><div><strong>${e(heading)}</strong> <span class="op-pill">${visible.length} 条</span></div>
-      <div class="toolbar-secondary">${writable?'<button class="btn" type="button" data-assignment-generate-samples>生成模拟任务</button>':''}
+      <div class="toolbar-secondary">${writable&&entry.tab==='待分配'?`<label class="op-assignment-sample-type">模拟任务类型<select class="form-select" data-assignment-sample-type>${options([...assignmentTypes],entry.sampleScenario||'待分配')}</select></label>`:''}
+      ${writable?'<button class="btn" type="button" data-assignment-generate-samples>生成模拟任务</button>':''}
       <button class="btn" type="button" data-export${visible.length?'':' disabled'}>导出</button></div></div>
       <div class="table-scroll op-nurture-scroll" data-rtl-region="table" role="region" tabindex="0" aria-label="${e(heading)}列表"><table class="platform-table op-nurture-table"><thead><tr>
       ${definition.map(([label])=>`<th scope="col">${e(label)}</th>`).join('')}<th class="action-column" scope="col">操作</th></tr></thead>
@@ -202,17 +212,22 @@
       entry.page=1;draw(entry);
     };
     const generate = host.querySelector('[data-assignment-generate-samples]');
+    const sampleType = host.querySelector('[data-assignment-sample-type]');
+    if (sampleType) sampleType.onchange=()=>{
+      if (assignmentTypes.has(sampleType.value)) entry.sampleScenario=sampleType.value;
+    };
     if (generate) generate.onclick=()=>{
       if (!ops().current(entry) || !ops().canManage()) return;
       const state = DReview21.state({reload:true});
       if (!state) return DUI.toast('当前租户任务暂不可读取，请刷新后重试。');
-      const result = window.DSkynetIntake.generateAssignmentSamples(state,DSession.context(),entry.tab);
+      const scenario = entry.tab==='待分配'&&entry.sampleScenario==='待下发' ? '待下发' : entry.tab;
+      const result = window.DSkynetIntake.generateAssignmentSamples(state,DSession.context(),scenario);
       if (!result.ok) return DUI.toast(result.error);
       entry.state=state;
       entry.filters=emptyFilters();entry.filterDraft=null;entry.page=1;
       draw(entry);
       host.querySelector('[data-assignment-generate-samples]')?.focus();
-      DUI.toast('已生成 '+result.count+' 条'+assignmentLabels.get(entry.tab)+'模拟任务。');
+      DUI.toast('已生成 '+result.count+' 条'+(assignmentTypes.get(scenario)||assignmentLabels.get(scenario))+'模拟任务。');
     };
     host.querySelector('[data-reset]').onclick=()=>{entry.filters=emptyFilters();entry.filterDraft=null;entry.page=1;draw(entry);};
     const tabs = Array.from(host.querySelectorAll('[data-assignment-tab]'));
@@ -229,11 +244,11 @@
     host.querySelectorAll('[data-assignment-batch]').forEach(button=>button.onclick=()=>{
       if (!ops().current(entry)) return;
       const batchId = button.dataset.assignmentBatch;
-      if (!taskRows(entry).some(row=>row.status===entry.tab && row.batchId===batchId)) return;
+      if (!taskRows(entry).some(row=>assignmentTab(row.status)===entry.tab && row.batchId===batchId)) return;
       if (!window.DReview21InlineIntake.openSkynetReceipt(batchId)) DUI.toast('当前无法打开这条导入批次。');
     });
     host.querySelectorAll('[data-detail],[data-dispatch]').forEach(button=>button.onclick=()=>{
-      const row = taskRows(entry).find(item=>item.status===entry.tab &&
+      const row = taskRows(entry).find(item=>assignmentTab(item.status)===entry.tab &&
         item.task.id===(button.dataset.detail||button.dataset.dispatch));
       if (row) ops().showDetail(entry,row.task);
     });
@@ -262,9 +277,9 @@
     }
     entry.state=state;
     if (pendingTask?.identity===entry.identity) {
-      const {taskId} = pendingTask;
+      const {taskId,expected} = pendingTask;
       pendingTask = null;
-      const task = state.records.find(row=>row.taskId===taskId && ops().isSkynetTask(row) && ops().canViewTask(row));
+      const task = state.records.find(row=>row.taskId===taskId && ops().isSkynetTask(row) && ops().canViewTask(row) && matchesReportTask(row,expected));
       if (task) {
         const status=assignmentState(state,task);
         if (status) switchAssignmentTab(entry,status);
@@ -278,12 +293,17 @@
     if (listSignature(state,rows)!==entry.signature) draw(entry,rows);
   }
 
-  function openTask(taskId) {
+  function matchesReportTask(task,expected) {
+    return !expected || task.roundId===expected.roundId && (task.ownerId || '')===expected.ownerId &&
+      task.taskStatus===expected.taskStatus;
+  }
+
+  function openTask(taskId,expected) {
     const context = DSession.context();
     if (!ops().canManage(context) || !DSession.allowed(page.id,context)) return false;
     const task = DReview21.state()?.records.find(row=>row.taskId===taskId && ops().isSkynetTask(row) && ops().canViewTask(row,context));
-    if (!task) return false;
-    pendingTask={taskId,identity:context.account.id+'|'+context.scope.id};
+    if (!task || !matchesReportTask(task,expected)) return false;
+    pendingTask={taskId,expected,identity:context.account.id+'|'+context.scope.id};
     return DApp.openPage(page.id);
   }
 

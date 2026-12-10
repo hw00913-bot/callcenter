@@ -1,6 +1,7 @@
 .skynet-config {
   --config-border: #e2e8f0;
   --config-muted: #64748b;
+  --config-control-height: 32px;
   color: #21324a;
 }
 
@@ -9,7 +10,7 @@
 .skynet-config .sc-modal h2 { font-size: 15px; }
 .skynet-config :is(h3,h4) { font-size: 13px; }
 .skynet-config .sc-note { color: var(--config-muted); font-size: 12px; }
-.skynet-config .sc-value { min-height: 32px; display: flex; align-items: center; }
+.skynet-config .sc-value { min-height: var(--config-control-height); display: flex; align-items: center; }
 .skynet-config [hidden] { display: none !important; }
 
 .skynet-config .sc-in-transit {
@@ -71,12 +72,6 @@
 .skynet-config .sc-type-filter select {
   min-width: min(160px,40vw);
   max-width: min(280px,52vw);
-  min-height: 32px;
-  padding: 4px 8px;
-  border: 1px solid #ccd7e4;
-  border-radius: 5px;
-  color: inherit;
-  background: #fff;
 }
 
 .sc-rule-type-dialog .sc-category-picker { min-width: 0; }
@@ -525,24 +520,29 @@
   font-weight: 500;
   font-size: 12px;
 }
-.skynet-config .sc-field :is(input,select) {
-  min-height: 32px;
-  width: 100%;
+.skynet-config :is(.sc-field > input:where(:not([type="checkbox"],[type="radio"])), .sc-field > select, .sc-type-filter select) {
+  box-sizing: border-box;
+  height: var(--config-control-height);
   border: 1px solid #ccd7e4;
   border-radius: 5px;
   padding: 4px 8px;
+  font: inherit;
   color: inherit;
-  background: #fff;
+  background-color: #fff;
 }
-.skynet-config .sc-field :is(input,select):disabled { color: #64748b; background: #f1f5f9; }
+.skynet-config .sc-field > :is(input:not([type="checkbox"],[type="radio"]),select) {
+  width: 100%;
+  min-width: 0;
+}
+.skynet-config :is(.sc-field > input,.sc-field > select,.sc-type-filter select):disabled {
+  color: #64748b;
+  background-color: #f1f5f9;
+}
 
-.skynet-config [data-config-strategy-popup] .sc-grid { max-width: none; }
-.skynet-config [data-config-strategy-popup] .sc-field :is(input,select) {
-  box-sizing: border-box;
-}
-.skynet-config [data-config-strategy-popup] .sc-field select {
+/* WebKit's native menu control can shrink below the rest of the form. */
+.skynet-config :is(.sc-field > select,.sc-type-filter select) {
   appearance: none;
-  padding-inline-end: 26px;
+  padding-right: 26px;
   background-image: linear-gradient(45deg,transparent 50%,#425570 50%),
     linear-gradient(135deg,#425570 50%,transparent 50%);
   background-position: right 13px center, right 8px center;
@@ -550,11 +550,14 @@
   background-repeat: no-repeat;
 }
 @media (forced-colors: active) {
-  .skynet-config [data-config-strategy-popup] .sc-field select {
+  .skynet-config :is(.sc-field > select,.sc-type-filter select) {
     appearance: auto;
+    padding-right: 8px;
     background-image: none;
   }
 }
+
+.skynet-config [data-config-strategy-popup] .sc-grid { max-width: none; }
 
 .skynet-config .sc-delivery-behavior .sc-grid {
   grid-template-columns: repeat(2,minmax(0,1fr));
@@ -570,7 +573,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 32px;
+  height: var(--config-control-height);
   padding: 4px 8px;
   border: 1px solid #ccd7e4;
   border-radius: 5px;
@@ -891,4 +894,14 @@
 .skynet-config [data-config-delivery-mode][hidden] { display:none; }
 .skynet-config .sc-output-fields { border-top:1px solid #e1e9f2; margin-top:12px; }
 .skynet-config .sc-output-row { border:1px solid #e1e9f2; background:#f8fafc; border-radius:8px; padding:10px; margin-top:8px; }
+.skynet-config .sc-output-row textarea {
+  width: 100%;
+  min-height: var(--config-control-height);
+  padding: 4px 8px;
+  border: 1px solid #ccd7e4;
+  border-radius: 5px;
+  font: inherit;
+  color: inherit;
+  resize: vertical;
+}
 .skynet-config .sc-output-row-tools { display:flex; justify-content:flex-end; margin-top:8px; }

@@ -308,7 +308,7 @@
   replace("rowId:item.rowId||item.recordId||'',label:item.batchName",
     "rowId:item.rowId||item.recordId||'',taskId:item.taskId||'',taskName:item.taskName||''," +
     "ownerId:item.ownerId||'',businessCode:item.externalDocumentId||item.businessCode||''," +
-    "customerName:item.name||'',label:item.batchName");
+    "customerName:item.name||'',sourceApplication:item.importSource==='manual'?'手工导入':item.sourceApplicationName||item.apiOrigin?.sourceApplicationId||item.sourceApplicationId||(item.importSource==='api'?'外部应用':item.sourceLabel)||'',label:item.batchName");
   replace('recordId:record.recordId,businessCode:record.businessCode', "recordId:record.recordId,customerName:record.currentValues?.IMPORT?.name||record.fields?.name||record.customerName||'',nextAt:record.nextAt||record.run?.nextAt||record.currentNode?.nextAt||'',nextAction:record.workState?.nextActionLabel||record.currentNode?.name||'',businessCode:record.businessCode");
   replace('c.businesses.length||c.followups.length||c.aiFollowups.length||c.calls.length||c.imports.length||c.legacyCustomerIds.length||c.workspaceRecords.length',
     'c.businesses.length||c.legacyCustomerIds.length||c.workspaceRecords.length');
@@ -390,14 +390,41 @@
         (M.stamp(b.started)??-Infinity)-(M.stamp(a.started)??-Infinity)||
         (M.stamp(b.at)??-Infinity)-(M.stamp(a.at)??-Infinity)||a.id.localeCompare(b.id));
   }
-  function profileTaskProgress(tasks){
-    const counts=new Map();
-    for(const task of tasks){
-      const status=followupState(task.status)||'状态未记录';
-      counts.set(status,(counts.get(status)||0)+1);
-    }
-    return String(tasks.length)+(counts.size?'<small class="profile-cell-detail" data-profile-task-progress>'+
-      esc([...counts].map(([status,count])=>status+' '+count+' 条').join(' · '))+'</small>':'');
+  function profileListSources(customer){
+    const tasks=customer.workspaceRecords,imports=customer.imports;
+    const intakes=tasks.flatMap(task=>task.profileIntakes||[]);
+    const batchIds=new Set([...imports,...intakes].map(row=>row.batchId).filter(Boolean));
+    return {batchCount:batchIds.size,
+      external:[...imports.map(row=>row.businessCode),...intakes.map(row=>row.externalLead),...tasks.map(row=>row.relatedCode)],
+      applications:[...imports.map(row=>[row.sourceApplication,row.at]),
+        ...intakes.map(row=>[row.sourceApplication,row.receivedAt]),
+        ...tasks.map(row=>[row.sourceApplication,row.sourceReceivedAt])]};
+  }
+  function profileExternalCount(values){
+    return String(new Set(values.filter(value=>typeof value==='string'&&value.trim()).map(value=>value.trim())).size);
+  }
+  function profileRecentApplication(entries){
+    const dated=entries.map(([value,at])=>[profileApplicationKind(value),M.stamp(at)])
+      .filter(([kind,at])=>kind&&at!==null);
+    if(!dated.length)return '—';
+    const latest=dated.reduce((max,[,at])=>Math.max(max,at),-Infinity);
+    const kinds=[...new Set(dated.filter(([,at])=>at===latest).map(([kind])=>kind))];
+    return kinds.length===1?kinds[0]:'—';
+  }
+  function profileApplicationKind(value){
+    const source=typeof value==='string'?value.trim():'';
+    if(['manual','MANUAL-BATCH','手工导入'].includes(source))return '手工导入';
+    if(!source||['客户导入','直接联系','来源未记录','未记录','—'].includes(source))return '';
+    return '外部应用';
+  }
+  function profileBatchApplication(row){
+    return row.importSource==='manual'||row.sourceLabel==='手工导入'?'手工导入':
+      row.sourceApplicationName||row.apiOrigin?.sourceApplicationId||row.sourceApplicationId||
+      (row.importSource==='api'?'外部应用':row.sourceLabel);
+  }
+  function profileListFollowup(customer){
+    const {visit,ambiguous}=profileLatestVisit(profileWork(customer));
+    return ambiguous?'待核对':esc(visit?.result||'—');
   }
   function profileLastDial(at,customer){
     const timestamp=M.stamp(at);
@@ -426,12 +453,7 @@
     return {count:ids.size,unknown};
   }
   function profileLatestVisit(rows){
-    const visits=rows.flatMap(row=>row.visits), dated=visits.filter(visit=>M.stamp(visit.at)!==null)
-      .sort((a,b)=>M.stamp(b.at)-M.stamp(a.at));
-    if(visits.length<2)return {visit:visits[0]||null};
-    if(dated.length!==visits.length)return {visit:null,ambiguous:true};
-    const most=dated.filter(visit=>M.stamp(visit.at)===M.stamp(dated[0].at));
-    return most.length===1?{visit:most[0]}:{visit:null,ambiguous:true,at:most[0].at};
+    return root.parent.DCustomerFollowupSummary.latest(rows,M.stamp);
   }
   function profileValue(value){
     if(Array.isArray(value))return value.map(profileValue).filter(Boolean).join('、');
@@ -474,18 +496,37 @@
       taskEvidence('回访填写记录',row.visits,taskVisitRecords,'此任务还没有已保存的回访。','data-profile-task-visits')+
       taskEvidence('下发记录',row.deliveryRecords,taskDeliveryRecords,'暂无实际下发记录。','data-profile-task-deliveries')+'</li>';
   }
-  function profileVisitSummary(rows){
-    const {visit,ambiguous,at}=profileLatestVisit(rows);
-    const latestAt=visit?time(visit.at,'时间未记录'):ambiguous?time(at,'时间待核'):'尚未回访';
-    const value=(key)=>ambiguous?'待核对':profileValue(visit?.intent?.[key])||'未记录';
-    return {ambiguous,fields:[['最后一次回访时间',latestAt],['最后一次意向',value('level')],
+  function profileVisitSummary(rows,partial=false){
+    const {visit,ambiguous,row}=partial?{ambiguous:true}:profileLatestVisit(rows);
+    const latestAt=visit?(/^\d{4}-\d{2}-\d{2}$/.test(visit.at)?visit.at:time(visit.at,'时间未记录')):
+      ambiguous?'待核对':'尚未回访';
+    const value=key=>{
+      const fact=visit?.summaryFields?.[key];
+      if(ambiguous||fact?.status==='review')return '待核对';
+      if(fact?.status==='unconfigured')return '该分类未配置';
+      return profileValue(fact?.value ?? visit?.intent?.[key])||'未记录';
+    };
+    const source=visit&&row?[row.label,row.code,
+      Number.isSafeInteger(visit.roundNumber)&&visit.roundNumber>0?'第 '+visit.roundNumber+' 轮':visit.roundId||'轮次未记录']
+      .filter(Boolean).join(' · '):'';
+    if(visit?.aiSummary){
+      const items=root.parent.DCustomerFollowupSummary.aiItems;
+      return {ambiguous,source,fields:Object.entries(items).map(([key,label])=>{
+        const fact=visit.aiSummary[key];
+        const value=fact?.status==='review'?'待核对':
+          fact?.value?(key==='time'?time(fact.value,'时间未记录'):profileValue(fact.value)):'未记录';
+        return [label,value];
+      })};
+    }
+    return {ambiguous,source,fields:[['最后一次回访时间',latestAt],['最后一次意向',value('level')],
       ['最后一次意向车系',value('series')],['最后一次意向门店',value('store')]]};
   }
   function profileDetailBody(customer,result){
-    const rows=profileWork(customer),{fields,ambiguous}=profileVisitSummary(rows);
+    const rows=profileWork(customer),{fields,ambiguous,source}=profileVisitSummary(rows,result.status==='partial');
     const basicFields=[['客户手机号',customer.phone],['客户姓名',customer.name],...fields];
     const base='<dl class="customer-profile-task-meta">'+basicFields.map(([label,v])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+
-      (ambiguous?'<p class="field-hint">暂不能唯一识别最后一次回访，请按任务核对原记录。</p>':'');
+      (ambiguous?'<p class="field-hint">暂不能唯一识别最后一次回访，请按任务核对原记录。</p>':'')+
+      (source?'<p class="field-hint" data-profile-summary-origin>'+esc(source)+'</p>':'');
     const batches=new Set(customer.imports.map(row=>row.batchId).filter(Boolean));
     const duration=customer.callRecordCount>customer.unknownDurationCount?seconds(customer.totalDurationSeconds):'未记录';
     const overview='<dl class="profile-overview" data-profile-overview>'+[
@@ -497,11 +538,11 @@
       (result.data.issues.length?'<details><summary>部分资料待核</summary>'+notice(result)+'</details>':'');
   }
 
-  function archiveTaskRows(customer){
+  function archiveTaskRows(customer, snapshot){
     if(!currentPage()||!customer)return {status:'not-applicable',rows:[]};
     const phone=M.normalizePhone(customer.phone);
     if(!phone)return {status:'not-applicable',rows:[]};
-    const result=host()?.currentCustomerProfileWork?.();
+    const result=snapshot??host()?.currentCustomerProfileWork?.();
     const rows=(result?.data?.rows||[]).filter(task=>task.kind==='NURTURE_TASK'&&task.tenantId===customer.tenantId&&
       String(task.enterpriseId)===String(customer.enterpriseId)&&M.normalizePhone(task.phone)===phone);
     return {status:result?.status||'loading',rows};
@@ -513,11 +554,12 @@
       '<div class="customer-directory-section-head"><h3>培育任务记录</h3></div>';
     if(status!=='success'&&status!=='partial')return start+
       '<p class="field-hint" role="status">培育任务资料暂时无法读取，请刷新后重试。</p></section>';
-    if(!tasks.length)return start+'<p class="field-hint">尚无可查看的培育任务。</p></section>';
-    const rows=profileWork({workspaceRecords:tasks}),{fields,ambiguous}=profileVisitSummary(rows);
+    if(!tasks.length&&status==='success')return start+'<p class="field-hint">尚无可查看的培育任务。</p></section>';
+    const rows=profileWork({workspaceRecords:tasks}),{fields,ambiguous,source}=profileVisitSummary(rows,status==='partial');
     const summary='<div data-profile-basics><h4>末次回访摘要</h4><dl class="customer-profile-task-meta">'+
       fields.map(([label,value])=>'<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>'+
-      (ambiguous?'<p class="field-hint">暂不能唯一识别最后一次回访，请按任务核对原记录。</p>':'')+'</div>';
+      (ambiguous?'<p class="field-hint">暂不能唯一识别最后一次回访，请按任务核对原记录。</p>':'')+
+      (source?'<p class="field-hint" data-profile-summary-origin>'+esc(source)+'</p>':'')+'</div>';
     return start+summary+'<ol class="customer-profile-nurture-list">'+rows.map(row=>
       renderProfileTask(customer,row,action('查看任务','openArchiveTask',[customer.id,row.id,row.code]))).join('')+'</ol></section>';
   }
@@ -563,20 +605,21 @@
   replace("    return '<section class=\"platform-page customer-profile-page\">'+ui.pageHeader('客户档案','按客户号码查看有权的联系和培育记录。'",
     String.raw`    const columns=[{key:'name',label:'客户称呼',render:(value,row)=>'<button type="button" class="table-link" onclick="CustomerProfiles.openDetail('+arg(row.id)+')"><strong>'+esc(value)+'</strong></button>'},
       {key:'phone',label:'客户号码'},
-      {key:'sources',label:'可见来源',render:v=>v.map(x=>'<span class="customer-profile-tag">'+esc(labels[x]||x)+'</span>').join('')},
-      {key:'businessCount',label:'统一业务'},
-      {key:'followupCount',label:'跟进记录',render:(_,row)=>String(row.followups.filter(f=>f.saved||f.archived).length+
-        row.workspaceRecords.reduce((total,task)=>total+(task.history||[]).length,0))},
-      {key:'workspaceRecords',label:'培育任务',render:profileTaskProgress},
-      {key:'callRecordCount',label:'通话记录'},
-      {key:'lastContactAt',label:'最近确认拨打',render:profileLastDial},
-      {key:'updatedAt',label:'最近资料更新',render:v=>esc(time(v))},
+      {key:'imports',label:'导入批次',render:(_,row)=>profileListSources(row).batchCount+' 批'},
+      {key:'actualDialCount',label:'通话次数'},
+      {key:'lastContactAt',label:'最近联系',render:profileLastDial},
+      {key:'workspaceRecords',label:'跟进结果',render:(_,row)=>profileListFollowup(row)},
+      {key:'updatedAt',label:'更新时间',render:v=>esc(time(v))},
+      {key:'id',label:'外部线索数',render:(_,row)=>profileExternalCount(profileListSources(row).external)},
+      {key:'id',label:'最近来源应用',render:(_,row)=>profileRecentApplication(profileListSources(row).applications)},
       {key:'id',label:'操作',render:id=>action('查看档案','openDetail',[id])}];
     return '<section class="platform-page customer-profile-page">'+ui.pageHeader('客户档案','按客户号码查看业务、跟进和通话。进入档案查看当前状态与下一步。'`);
   replace("[['','全部'],['AI','AI外呼'],['PREDICTIVE','预外呼'],['MANUAL','人工外呼'],['BUSINESS','统一业务'],['CLOUD','原云呼叫'],['DCC','原预外呼任务'],...result.workKinds.map(kind=>[kind,labels[kind]])]",
     "[['','全部'],['BUSINESS','正式受理业务'],['NURTURE_TASK','培育任务'],['CLOUD','已受理客户资料']]");
   replace("+'</span></div><p class=\"field-hint\">业务跟进与通话分别统计；受理、排队和待核记录不计为实际拨打，未知时长显示为未记录。</p>'+ui.table",
     "+'</span></div>'+ui.table");
+  replace("ui.table(columns,rows.slice((page-1)*10,page*10),{rowOffset:",
+    "ui.table(columns,rows.slice((page-1)*10,page*10),{numbered:false,rowOffset:");
   replace("emptyText:'当前范围暂无可关联客户',emptyDetail:result.status==='partial'?'部分来源尚未可靠取得，请查看上方提示或原来源记录。':'可尝试重置筛选；尚未拨打的已导入业务也可归档查看。'",
     "emptyText:'还没有客户档案',emptyDetail:result.status==='partial'?'部分资料暂不可用，可刷新后重试。':'收到客户资料或正式受理业务后，会在这里显示。'");
 
@@ -584,6 +627,33 @@
   cut('  function aiFollowupMarkup(customer){','  const terminalProfileState=');
 
   // The native Cloud bundle contains the original customer-directory page and its authorized actions.
+  replace('    const customers = rows(), pages = Math.max(1, Math.ceil(customers.length / pageSize));',
+    '    const profileSnapshot = window.CustomerProfiles?.archiveListWork?.();\n    const customers = rows(), pages = Math.max(1, Math.ceil(customers.length / pageSize));');
+  const directoryColumns = String.raw`
+        { key: 'name', label: '客户称呼', render: (value, row) => '<button class="table-link" onclick="' + api + '.openDetail(' + arg(row.id) + ')"><strong>' + esc(value) + '</strong></button>' },
+        { key: 'phone', label: '客户号码' },
+        { key: 'batchCount', label: '导入批次', render: value => value ? value + ' 批' : '无导入批次' },
+        { key: 'callCount', label: '通话次数' },
+        { key: 'lastCall', label: '最近联系', render: value => value ? esc(displayedTime(directory.at(value))) + '<div class="table-sub">' + esc(directory.result(value)) + '</div>' : '尚未联系' },
+        { key: 'id', label: '跟进结果', render: (_, row) => {
+          const saved = window.CustomerProfiles?.archiveListFollowup?.(row,profileSnapshot);
+          return esc(saved && saved !== '—' ? saved : row.batches.some(batch=>batch.followup) ? follows(row) : '—');
+        } },
+        { key: 'id', label: '更新时间', render: (_,row) => {
+          const stamps = [row.updatedAt,...row.batches.flatMap(batch=>[batch.updatedAt,batch.createdAt]),
+            ...row.calls.flatMap(call=>[call.updatedAt,call.receivedAt,directory.at(call)])]
+            .map(value=>displayedTime(value,'')).filter(Boolean).sort();
+          return esc(stamps.at(-1)||'—');
+        } },
+        { key: 'id', label: '外部线索数', render: (_,row) =>
+          window.CustomerProfiles?.archiveListValues?.(row,'external',profileSnapshot) ?? '0' },
+        { key: 'id', label: '最近来源应用', render: (_,row) =>
+          window.CustomerProfiles?.archiveListValues?.(row,'applications',profileSnapshot) || '—' },
+        { key: 'id', label: '操作', className: 'action-column', render: value => '<button class="btn-link" onclick="' + api + '.openDetail(' + arg(value) + ')">查看档案</button>' }`;
+  const directoryColumnsStart = `        { key: 'name', label: '客户称呼', render: (value, row) => '<button class="table-link" onclick="' + api + '.openDetail(`;
+  cut(directoryColumnsStart, "      ], customers.slice((page - 1) * pageSize, page * pageSize)");
+  replace("      ], customers.slice((page - 1) * pageSize, page * pageSize), { rowOffset:",
+    directoryColumns+"\n      ], customers.slice((page - 1) * pageSize, page * pageSize), { numbered: false, rowOffset:");
   replace("    return '<section class=\"customer-directory-page\">' +\n      '' +",
     "    return '<section class=\"platform-page customer-directory-page\">' +\n" +
     "      ui.pageHeader('客户档案', '按客户号码查看联系历史，保留每次导入和跟进进度。', '<button class=\"btn\" onclick=\"' + api + '.refresh()\">刷新</button>') +");
@@ -592,7 +662,23 @@
   cut("    if(old.directory)root.Pages['customer-directory']={...old.directory,render:renderDirectory,",
     '\n  }\n  root.FourNodeWorkspace=');
   cut("  root.Pages['customer-directory']={...oldPage,render,", '\n})(window);');
-  replace('  root.CustomerProfiles=api;', '  root.CustomerProfiles={...api,archiveNurtureMarkup,openArchiveTask};');
+  replace('  root.CustomerProfiles=api;', String.raw`  root.CustomerProfiles={...api,archiveNurtureMarkup,openArchiveTask,
+    archiveListWork(){return host()?.currentCustomerProfileWork?.()||{status:'not-applicable'};},
+    archiveListFollowup(customer,snapshot){
+      const {rows,status}=archiveTaskRows(customer,snapshot);
+      if(status==='partial'||status==='failed'||status==='loading')return '待核对';
+      const {visit,ambiguous}=profileLatestVisit(profileWork({workspaceRecords:rows}));
+      return ambiguous?'待核对':visit?.result||'—';
+    },
+    archiveListValues(customer,field,snapshot){
+      const batches=customer.batches||[], calls=customer.calls||[];
+      const {rows}=archiveTaskRows(customer,snapshot);
+      const projected=profileListSources({workspaceRecords:rows,imports:[]});
+      if(field==='external')return profileExternalCount([...batches.map(row=>row.externalDocumentId||row.leadCode),
+        ...calls.map(row=>row.externalDocumentId),...projected.external]);
+      const native=batches.map(row=>[profileBatchApplication(row),row.receivedAt||row.createdAt]);
+      return profileRecentApplication([...native,...projected.applications]);
+    }};`);
 
   replace(
     "    for (const batch of AppState.scoped(array(read(batchKey, [])))) {\n" +
@@ -605,7 +691,7 @@
       for (const row of array(batch.rows).filter(row => !operator || (routed ? routed.has(row.id) :
         row.ownerId === accountId || row.repeatContact && batch.createdBy === accountId))) {`);
   replace("rowId: row.id, name: row.name, note: row.note || '', enterpriseId:batch.enterpriseId, tenantId:batch.tenantId, ...CustomerBusiness.snapshot(",
-    "rowId: row.id, name: row.name, note: row.note || '', sourceLabel: row.sourceLabel || batch.sourceLabel || '', enterpriseId:batch.enterpriseId, tenantId:batch.tenantId, ...CustomerBusiness.snapshot(");
+    "rowId: row.id, name: row.name, note: row.note || '', sourceLabel: row.sourceLabel || batch.sourceLabel || '', sourceApplicationName:row.sourceApplicationName||batch.sourceApplicationName||'', sourceApplicationId:row.apiOrigin?.sourceApplicationId||row.sourceApplicationId||batch.sourceApplicationId||'', importSource:batch.manualBatch===true?'manual':batch.source||'', enterpriseId:batch.enterpriseId, tenantId:batch.tenantId, ...CustomerBusiness.snapshot(");
   replace("ownerId: row.ownerId || '', taskId: row.taskId || '', taskName: row.taskName || '', method: row.method || '', followup: row.followup, createdAt: batch.createdAt",
     "ownerId: routed?.has(row.id) ? accountId : row.ownerId || '', taskId: row.taskId || '', taskName: row.taskName || '', method: row.method || '', followup: row.followup, createdAt: batch.createdAt");
 

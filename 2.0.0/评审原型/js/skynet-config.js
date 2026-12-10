@@ -1250,7 +1250,7 @@
     return window.DSkynetOutboundTargets?.aiDeliveryOptions?.(context,categoryId) ||
       {status:'unavailable',reason:'中台标签暂不可读取，请稍后重试。',tags:[],centralTags:[],statuses:[]};
   }
-  function aiDeliveryConditionFields({centralTags=[],statuses=[],intentLevels=[],leadStatuses=[],reason}) {
+  function aiDeliveryConditionFields({centralTags=[],statuses=[],intentLevels=[],leadStatuses=[],reason}, includeLegacyLeadStatus=false) {
     return [
       {key:aiDeliveryStatusKey,label:'回访结果（通话状态）',options:statuses,taskCondition:true,customCondition:true,emptyHint:'当前租户的通话状态尚未就绪。'},
       {key:aiIntentLevelKey,label:'意向等级',options:intentLevels,customCondition:true,emptyHint:'当前品牌暂无可用的意向等级。'},
@@ -1258,10 +1258,10 @@
       {key:aiDurationKey,label:'呼叫时长（秒）',type:'number'},
       {key:aiCentralTagKey,label:'中台标签',options:centralTags,customCondition:true,
         emptyHint:reason || '当前租户类型和二级分类暂无可选中台标签，请在「AI 标签配置」核对。'}
-    ];
+    ].filter(field=>includeLegacyLeadStatus || field.key!==aiLeadStatusKey);
   }
-  function aiDeliveryRuleFieldsFor(context,categoryId) {
-    return aiDeliveryConditionFields(aiDeliveryOptions(context,categoryId));
+  function aiDeliveryRuleFieldsFor(context,categoryId,{includeLegacyLeadStatus=false}={}) {
+    return aiDeliveryConditionFields(aiDeliveryOptions(context,categoryId),includeLegacyLeadStatus);
   }
   function durationSeconds(value) {
     if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value.trim()))) return null;
@@ -1293,12 +1293,12 @@
     }
     return [...aliases.values()].filter(Boolean);
   }
-  function normalizeAiDeliveryRule(rule,name,context,categoryId) {
+  function normalizeAiDeliveryRule(rule,name,context,categoryId,includeLegacyLeadStatus=true) {
     requireValue(Array.isArray(rule?.conditions) && rule.conditions.length > 0,'请为'+name+'添加至少一个条件。');
     const {logic='and'}=rule;
     requireValue(['and','or','not'].includes(logic),'请选择下发规则的条件关系。');
     const options = aiDeliveryOptions(context,categoryId);
-    const fields = aiDeliveryConditionFields(options);
+    const fields = aiDeliveryConditionFields(options,includeLegacyLeadStatus);
     const legacyTagField = {key:aiDeliveryTagKey,label:'供应商标签',options:options.tags};
     const seen = new Set();
     let supplierId='';
@@ -1365,7 +1365,9 @@
     try {
       const label = deliveryTypes.find(item => item.value === type)?.label;
       requireValue(label,'请选择有效的下发类型。');
-      return {value:(ai ? normalizeAiDeliveryRule : normalizeDeliveryRule)(rule,label + '规则 ' + (index + 1),context,categoryId)};
+      const name = label + '规则 ' + (index + 1);
+      return {value:ai ? normalizeAiDeliveryRule(rule,name,context,categoryId,false) :
+        normalizeDeliveryRule(rule,name,context,categoryId)};
     } catch (error) {
       return {error:error.message};
     }
@@ -1395,20 +1397,19 @@
   const protectedDeliveryOutput = new Set(['originalKey','dealer','intentStore','sourceLeadCode','localLeadCode','clueid','hclueid',
     '线索编号','原线索编号','意向门店','接收门店','下发门店','__proto__','constructor','prototype']);
   function deliveryOutputFieldsFor(context,categoryId,mapping = []) {
-    const {model,source} = categoryDirectory(context);
-    let definitions = [];
-    try {
-      const rows = model?.fields?.(categoryId,source);
-      if (Array.isArray(rows)) definitions = rows;
-    } catch (_) { return []; }
+    const definitions = configuredFollowupDefinitions(context,categoryId);
     const reserved = new Set([...protectedDeliveryOutput,...mapping.filter(row=>protectedDeliveryOutput.has(row.source)).map(row=>row.target)]);
     return directDeliveryFieldOptions(context,categoryId).flatMap(field=>{
-      const definition = (definitions || []).find(row=>row.id===field.id);
-      const followupKey = window.DReview21DccFollowupFields?.fieldKey?.(definition || {}) || 'field:'+field.id;
+      const definition = definitions.find(row=>row.id===field.id);
+      if (!definition) return [];
+      const followupKey = window.DReview21DccFollowupFields?.fieldKey?.(definition) || 'field:'+field.id;
       const alias = mapping.find(row=>row.source===field.key);
       const target = alias?.target || field.key;
-      return reserved.has(field.key) || reserved.has(followupKey) || reserved.has(target) ||
-        mapping.some(row=>row.target===target && row.source!==field.key) ? [] : [{...field,followupKey,target}];
+      if (reserved.has(field.key) || reserved.has(followupKey) || reserved.has(target) ||
+          mapping.some(row=>row.target===target && row.source!==field.key)) return [];
+      const output = {...field,followupKey,target,type:definition.type || 'text',
+        ...(followupKey==='contactStatus' || field.key==='contactStatus' ? {aiDefaultSource:'status'} : {})};
+      return [['select','multiselect'].includes(output.type) ? choiceCondition(output,definition) : output];
     });
   }
 
@@ -1423,6 +1424,21 @@
     ];
   }
 
+  function aiDeliveryOutputSourcesForField(field,sources) {
+    if (!field) return [];
+    if (field.aiDefaultSource) return sources.filter(source=>source.value===field.aiDefaultSource);
+    if (field.type==='number') return sources.filter(source=>source.value==='duration');
+    if (field.options || ['date','datetime'].includes(field.type)) return sources.filter(source=>source.value!=='duration');
+    return sources;
+  }
+
+  function deliveryOutputValueMode(row) {
+    if (row.valueMode !== undefined) return row.valueMode;
+    const value = row.fixedValue;
+    const hasFixed = Array.isArray(value) ? value.length>0 : Number.isFinite(value) || Boolean(text(value));
+    return hasFixed ? 'fixed' : 'round';
+  }
+
   function clearDeliveryOutputRequiredFlags(template) {
     for (const channels of Object.values(template.fieldsByChannel ?? {})) {
       for (const rows of Object.values(channels ?? {})) {
@@ -1432,6 +1448,41 @@
         }
       }
     }
+  }
+
+  function deliveryOutputFixedValue(field,row) {
+    const multiple = field.type==='multiselect';
+    if (field.options) {
+      const saved = row.fixedOptionKeys ?? row.fixedValue;
+      if (saved === undefined || saved === '' || Array.isArray(saved) && !saved.length) return {};
+      const selected = Array.isArray(saved) ? saved : [saved];
+      const message = '请为「'+field.label+'」选择启用的字段选项。';
+      requireValue((multiple || selected.length===1) && selected.every(value=>text(value)),message);
+      const options = [...new Set(selected.map(value=>{
+        const exact = field.options.find(option=>option.value===value);
+        const aliases = exact ? [] : field.options.filter(option=>option.aliases?.includes(value));
+        requireValue(exact || aliases.length===1,message);
+        return exact || aliases[0];
+      }))];
+      return {fixedValue:multiple ? options.map(option=>option.label) : options[0].label,
+        fixedOptionKeys:options.map(option=>option.value)};
+    }
+    const input = row.fixedValue;
+    requireValue(input===undefined || typeof input==='string' || field.type==='number' && typeof input==='number',
+      '请为「'+field.label+'」填写符合字段类型的下发值。');
+    const value = typeof input==='number' ? String(input) : text(input);
+    if (!value) return {};
+    requireValue(field.type!=='interface','「'+field.label+'」由接口取数，请选择本轮结果。');
+    requireValue(value.length<=500,'指定下发值最多 500 字。');
+    if (field.type==='number') {
+      requireValue(/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value) && Number.isFinite(Number(value)),
+        '「'+field.label+'」的指定下发值须为有效数字。');
+      return {fixedValue:Number(value)};
+    }
+    if (field.type==='date' || field.type==='datetime') {
+      return {fixedValue:normalizeConditionValue({type:importTypes[field.type]},'equal',value)};
+    }
+    return {fixedValue:value};
   }
 
   function normalizeDeliveryOutput(fields,context,categoryId,mapping) {
@@ -1449,14 +1500,18 @@
           const field = definitions.find(item=>item.id===row?.fieldId);
           requireValue(field && !targets.has(field.target),'请选择有效且不重复的下发字段，线索编号和门店不可覆盖。');
           targets.add(field.target);
-          requireValue(row.fixedValue===undefined || typeof row.fixedValue==='string','指定下发值须为文本。');
-          const fixedValue = text(row.fixedValue);
-          requireValue(fixedValue.length<=500,'指定下发值最多 500 字。');
           const item = {fieldId:field.id,key:field.key,label:field.label,target:field.target};
-          if (fixedValue) return {...item,fixedValue};
+          const mode = deliveryOutputValueMode(row);
+          requireValue(['fixed','round'].includes(mode),'请选择「'+field.label+'」的取值方式。');
+          if (mode==='fixed') {
+            const fixed = deliveryOutputFixedValue(field,row);
+            requireValue(Object.hasOwn(fixed,'fixedValue'),'请为「'+field.label+'」设置指定下发值。');
+            return {...item,...fixed};
+          }
           if (channel==='manual') return {...item,followupKey:field.followupKey};
-          const source = aiSources.find(option=>option.value===row.sourceId);
-          requireValue(source,'「'+field.label+'」请指定下发值或选择本轮 AI 取数来源。');
+          const sources = aiDeliveryOutputSourcesForField(field,aiSources);
+          const source = sources.find(option=>option.value===(row.sourceId || field.aiDefaultSource));
+          requireValue(source,'请为「'+field.label+'」选择可用的 AI 结果字段。');
           return {...item,sourceId:source.value,sourceLabel:source.label,...(source.supplierId ?
             {sourceSupplierId:source.supplierId,sourceTagName:source.tagName,sourceAliases:source.aliases} : {})};
         })];
@@ -1888,7 +1943,7 @@
     historySources,historyLookupFields,defaultExternalQuery,
     deliveryActions,deliveryTypes,deliveryConditionFields,deliveryRuleFieldsFor,aiDeliveryRuleFieldsFor,aiDeliveryOptions,aiDeliveryTagKey,aiCentralTagKey,aiDeliveryStatusKey,aiIntentLevelKey,aiLeadStatusKey,aiDurationKey,aiDurationOperators,durationSeconds,matchAiDeliveryDuration,deliveryModes,legacyDeliveryModes,defaultDeliveryCriteria,validateDeliveryRule,
     deliveryHandling,isDeliveryTemplateConfigured,deliveryTargetOptions,resolveDeliveryTarget,defaultDeliveryMapping,
-    deliveryOutputFieldsFor,aiDeliveryOutputSources,
+    deliveryOutputFieldsFor,aiDeliveryOutputSources,aiDeliveryOutputSourcesForField,deliveryOutputValueMode,
     mappingFields:intakeFields,matches,matchRule
   });
 })();

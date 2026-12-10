@@ -9,6 +9,8 @@
   const fileBatchSource = Object.freeze({value:'MANUAL-BATCH',label:'手工导入'});
   const workbenchSampleSource = Object.freeze({value:'WORKBENCH-DEMO',label:'坐席工作台模拟'});
   const closedTasks = new Set(['已完成','已归档','已结案','已撤回','已取消','已结束']);
+  const roundStoreScope = 'roundIntentStores';
+  const r18Pending = new Set(['下发待确认','下发待核对','待下发']);
   const deliveryActions = new Set(['进入下发判断','不经培育直接下发']);
   const followupEvents = new Set(['回访完成','当前轮完成']);
   const roundCompleteEvent = settings.roundCompleteEvent || '本轮培育完成';
@@ -543,9 +545,11 @@
     const previousForm = key.startsWith('previous.form:');
     const round = key.startsWith('round.');
     const aiTag=key===settings.aiDeliveryTagKey, aiStatus=key===settings.aiDeliveryStatusKey, aiDuration=key===settings.aiDurationKey;
+    const aiValue = key === settings.aiIntentLevelKey || key === settings.aiLeadStatusKey;
     const centralTag = key === settings.aiCentralTagKey ? resolveRoundCentralTags(condition,facts.round) : null;
-    const field = centralTag || aiTag ? {label:centralTag ? '中台标签' : 'AI 标签名称',options:condition.aiTagOptions||[]} : aiStatus ? {label:'AI 通话状态'} :
-      aiDuration ? {label:'通话时长（秒）'} : matchField(key);
+    const field = centralTag || aiTag ? {label:centralTag ? '中台标签' : 'AI 标签名称',options:condition.aiTagOptions||[]} :
+      aiStatus ? {label:'回访结果（通话状态）',options:condition.aiValueOptions || []} : aiDuration ? {label:'呼叫时长（秒）'} :
+      aiValue ? {label:key===settings.aiIntentLevelKey ? '意向等级' : '线索状态',options:condition.aiValueOptions || []} : matchField(key);
     const callTag = key === 'previous.tags' ? settings.previousCallTagField?.(facts.previous?.callMethod) : null;
     const priorRound = followup && round && key !== 'round.number';
     const fieldLabel = condition.followupLabel || callTag?.label || (priorRound ? field?.label.replace(/^本轮/,'上一轮') : field?.label) || key;
@@ -562,8 +566,11 @@
     const values = Array.isArray(actual) ? actual : [actual];
     const present = values.some(item => item != null && (typeof item !== 'string' || item.trim() !== ''));
     const comparisonFacts = preRating || previousForm || condition.followupKey ? {[key]:actual} : facts;
+    const usesAiDictionary = aiValue || aiStatus && Array.isArray(condition.aiValueOptions);
+    const aiOption = usesAiDictionary && canonicalOption(field,actual);
     let matched = skipped || inapplicable || preRating && preRating.status !== 'available' ? null :
       centralTag ? centralTag.matched :
+      usesAiDictionary ? (aiOption ? (Array.isArray(value) ? value : [value]).includes(aiOption.value) : null) :
       aiTag && Array.isArray(actual) && !actual.length ? false :
       !unary && !present ? null : aiDuration ? settings.matchAiDeliveryDuration(operator,actual,value) :
       settings.matches(condition,comparisonFacts);
@@ -585,7 +592,7 @@
       actual:callbackDescription ? fieldValue(field,actual) + callbackDescription : actualLabel,
       ...(coldCallbackWindow ? {coldCallbackWindow} : {}),
       ...(preRating ? {preRating} : {}),
-      source:centralTag ? '本轮 AI 话单的中台标签映射' : aiTag || aiStatus || aiDuration ? '本轮 AI 话单' :
+      source:centralTag ? '本轮 AI 话单的中台标签映射' : aiValue ? '本轮 AI 返回值' : aiTag || aiStatus || aiDuration ? '本轮 AI 话单' :
         previousForm ? '上一轮填写字段' : condition.followupKey ? '本轮填写字段' : preRating ? '外部预评分接口' :
         callTag && facts.previous?.callMethod ? '上一轮' + facts.previous.callMethod + '话单' :
         previous || priorRound ? '上一轮结果' : round ? '本轮结果' : '来件字段',
@@ -840,13 +847,13 @@
     if (!template) return {error:'绑定的下发模板版本暂不可用。'};
     const handling = settings.deliveryHandling(template,kind);
     const {deliveryTargetType:type,deliveryTargetId:id,deliveryMode:mode,auditEnabled} = handling;
-    if (mode !== undefined && !settings.deliveryModes.some(item => item.value === mode)) {
+    if (template.dispatchScope!==roundStoreScope && mode !== undefined && !settings.deliveryModes.some(item => item.value === mode)) {
       return {error:'绑定的下发方式不可用，请核对原模板。'};
     }
     if (!type && auditEnabled === undefined && !template.handlingByKind) return {template,mode,legacy:true,auditEnabled:false};
     if (typeof auditEnabled !== 'boolean') return {error:'绑定的下发模板审核设置无效，请核对原版本。'};
     if (type === 'internalTenant') return {template,mode,auditEnabled,targetType:type};
-    if (type === 'externalSystem' && !auditEnabled && mode === 'oneToMany') {
+    if (template.dispatchScope!==roundStoreScope && type === 'externalSystem' && !auditEnabled && mode === 'oneToMany') {
       return {error:'外部系统自动下发仅支持 1 发 1，请核对原模板。'};
     }
     let target;
@@ -873,7 +880,7 @@
 
   const workbenchDeliveryDemo = Object.freeze({
     source:Object.freeze({value:'WORKBENCH-DELIVERY-DEMO',label:'坐席待下发模拟'}),
-    id:'DEMO-WORKBENCH-DELIVERY',version:'1.0',name:'待下发模拟模板',
+    id:'DEMO-WORKBENCH-DELIVERY',version:'2.0',name:'待下发模拟模板',
     store:Object.freeze({value:'DEMO-WORKBENCH-STORE',label:'模拟门店'}),
     target:Object.freeze({id:'DEMO-WORKBENCH-SINK',label:'模拟接收端（不会外发）',type:'externalSystem'})
   });
@@ -881,12 +888,16 @@
   function isWorkbenchDeliverySample(task,context) {
     return task?.sourceApplicationId===workbenchDeliveryDemo.source.value &&
       task.skynet?.deliveryTemplateId===workbenchDeliveryDemo.id &&
-      task.skynet?.deliveryTemplateVersion===workbenchDeliveryDemo.version && inScope(context,task);
+      ['1.0',workbenchDeliveryDemo.version].includes(task.skynet?.deliveryTemplateVersion) && inScope(context,task);
   }
 
   function taskDeliveryPolicy(state, context, task, book = settings.read(state), kind) {
     if (isWorkbenchDeliverySample(task,context)) {
-      const {id,version,name,target} = workbenchDeliveryDemo;
+      const {id,name,target} = workbenchDeliveryDemo;
+      const version=task.skynet.deliveryTemplateVersion;
+      if (version===workbenchDeliveryDemo.version) return {template:{id,version,name,dispatchScope:roundStoreScope,mapping:settings.defaultDeliveryMapping(),criteria:{}},
+        dispatchScope:roundStoreScope,auditEnabled:(kind || task.skynet.delivery?.type || task.skynet.processing?.deliveryGate?.type)==='lowQuality',
+        targetType:'externalSystem',target};
       return {template:{id,version,name,mapping:settings.defaultDeliveryMapping(),criteria:{}},
         mode:'oneToOne',auditEnabled:true,target};
     }
@@ -895,8 +906,14 @@
     const template = isReviewSample ? {...reviewSampleTemplate,mapping:settings.defaultDeliveryMapping()} :
       deliveryTemplate(book,deliveryBinding(task.skynet),categoryOf(task));
     const delivery = task.skynet.delivery;
-    if (!delivery?.directDeliveryTarget) return deliveryPolicy(context,template,kind || delivery?.type ||
-      task.skynet.processing?.deliveryGate?.type || 'intent');
+    if (!delivery?.directDeliveryTarget) {
+      const businessType=kind || delivery?.type || task.skynet.processing?.deliveryGate?.type || 'intent';
+      const result=deliveryPolicy(context,template,businessType);
+      if (template?.dispatchScope!==roundStoreScope) return result;
+      const handling=settings.deliveryHandling(template,businessType);
+      return {template,dispatchScope:roundStoreScope,auditEnabled:handling.auditEnabled,targetType:handling.deliveryTargetType,
+        target:result.target,validationError:result.error};
+    }
     const policy = directDeliveryPolicy(context,originalIntake(state,context,task),template,delivery.directDeliveryTarget);
     if (policy.error) return policy;
     if (policy.directStore.id !== delivery.directStore?.id || policy.target.id !== delivery.target?.id) {
@@ -986,7 +1003,343 @@
     return {status:task.taskStatus,action:plan.action,warning:policy.error};
   }
 
+  function usesRoundIntentStores(state,context,task) {
+    if (!task?.skynet || !state?.records?.includes(task) || !inScope(context,task)) return false;
+    const existing=task.skynet.delivery;
+    if (existing) return existing.dispatchScope===roundStoreScope;
+    if (isWorkbenchDeliverySample(task,context)) return task.skynet.deliveryTemplateVersion===workbenchDeliveryDemo.version;
+    const template=deliveryTemplate(settings.read(state),deliveryBinding(task.skynet),categoryOf(task));
+    return template?.dispatchScope===roundStoreScope;
+  }
+
+  function validRoundItem(task,item) {
+    return item?.dispatchScope===roundStoreScope && item.taskId===task.taskId && item.roundId===task.roundId &&
+      task.roundId===task.skynet.roundId && item.templateId===task.skynet.deliveryTemplateId &&
+      item.templateVersion===task.skynet.deliveryTemplateVersion;
+  }
+
+  function roundSampleStores(context) {
+    return [workbenchDeliveryDemo.store,{value:'DEMO-WORKBENCH-STORE-B',label:'模拟门店 B'}].map(row=>({
+      code:row.value,value:row.value,name:row.label,brandId:context.scope.tenant.brandId,fieldId:'SAMPLE-STORE'
+    }));
+  }
+
+  function roundStoreSelection(state,context,task,item) {
+    const service=window.DIntentStoreIdentity;
+    if (!item.confirmedStoreSet && item.originalStoreState==='empty') return {status:'empty',stores:[]};
+    if (isWorkbenchDeliverySample(task,context)) {
+      const saved=item.confirmedStoreSet?.stores || task.followupHistory?.at(-1)?.demoStores || [];
+      const options=roundSampleStores(context);
+      if (!Array.isArray(saved) || saved.some(s=>!options.some(o=>o.code===s.code))) {
+        return {status:'unavailable',reason:'模拟门店身份已变化。'};
+      }
+      return {status:saved.length?'available':'empty',stores:options.filter(o=>saved.some(s=>s.code===o.code))};
+    }
+    if (item.confirmedStoreSet) return service?.validateSet(context,task,item.confirmedStoreSet);
+    const handoff=task.skynet.lastRound?.roundId===item.roundId && task.skynet.lastRound.predictiveHandoff;
+    if (handoff?.transferred===true) {
+      const calls=(state.callRecords || []).filter(call=>call.taskId===task.taskId && call.roundId===item.roundId &&
+        historicalRowInScope(call,context) && call.callId===handoff.aiCallId &&
+        call.predictiveParentCallId===handoff.predictiveCallId && call.aiResultFinal===true);
+      if (calls.length!==1) return {status:'unavailable',reason:'本轮转 AI 的最终回包无法唯一核对。'};
+      return service?.resolveSet(context,task,{taskId:task.taskId,roundId:item.roundId,details:calls[0].aiDetails||{}});
+    }
+    if (item.event==='接入后' && !(task.followupHistory||[]).some(v=>v.roundId===item.roundId)) {
+      return {status:'empty',stores:[]};
+    }
+    return service?.resolveSet(context,task);
+  }
+
+  function r18Targets(context,policy,stores) {
+    const codes=stores.map(s=>s.id);
+    if (policy.targetType==='externalSystem' && policy.target?.id) {
+      return {targets:[{...structuredClone(policy.target),storeCodes:codes,stores:structuredClone(stores)}]};
+    }
+    if (policy.targetType!=='internalTenant') return {error:'本事项的下发渠道无法核对。'};
+    const peers=internalDeliveryOptions(context);
+    if (context.scope.tenant.organization==='门店') {
+      // The directory already scopes a store sender to headquarters; older entries omit organization.
+      const hq=peers.filter(p=>!p.organization || p.organization==='总部');
+      if (hq.length!==1) return {error:'同品牌可接收总部未能唯一匹配。'};
+      const receiver={id:hq[0].value,name:hq[0].label,brandId:context.scope.tenant.brandId,organization:'总部'};
+      return {targets:[{type:'internalTenant',id:receiver.id,label:receiver.name,storeCodes:codes,stores:structuredClone(stores),
+        storeMatch:internalMatchEvidence(context,null,{tenant:receiver},'brandHeadquarters')}]};
+    }
+    if (context.scope.tenant.organization!=='总部') return {error:'本租户的组织类型无法核对。'};
+    const targets=new Map(),validStores=[],problems=[];
+    for (const store of stores) {
+      const resolved=window.DOrganization?.resolveIntentStoreTenant({...store,storeCode:store.id});
+      const tenant=resolved?.tenant;
+      if (resolved?.status!=='available' || !tenant?.id || tenant.brandId!==context.scope.tenant.brandId ||
+          tenant.organization!=='门店' || tenant.id===context.scope.id ||
+          (tenant.storeCode!==undefined && tenant.storeCode!==store.id) || !peers.some(p=>p.value===tenant.id)) {
+        problems.push({store,reason:resolved?.reason || '没有唯一且有资格的同品牌接收租户。'});
+        continue;
+      }
+      validStores.push(store);
+      const match=internalMatchEvidence(context,store,resolved);
+      const existing=targets.get(tenant.id);
+      if (existing) {
+        existing.storeCodes.push(store.id);existing.stores.push(store);existing.storeMatches.push(match);
+      } else targets.set(tenant.id,{id:tenant.id,label:tenant.name,type:'internalTenant',
+        stores:[store],storeCodes:[store.id],storeMatch:match,storeMatches:[match]});
+    }
+    if (problems.length) return {error:problems.map(p=>'门店 '+p.store.id+'：'+p.reason).join('；'),
+      correctable:true,validStores,problemValues:problems.map(p=>p.store.value),problemStores:problems.map(p=>p.store)};
+    return {targets:[...targets.values()]};
+  }
+
+  function r18Lineage(state,context,task,stores) {
+    const originals=deliveryNativeLeads(state,context,task);
+    if (!originals.length) return {error:'未取得本任务可核对的原生线索。'};
+    const linkedIds=originals.flatMap(lead=>lead.receiptIds);
+    if (new Set(linkedIds).size!==linkedIds.length) return {error:'原始来件编号存在重复归属，请核对原线索。'};
+    if (originals.length===1) return {rows:[{lead:originals[0],stores}]};
+    const rows=[],covered=new Set();
+    for (const lead of originals) {
+      const receipts=state.skynetReceipts.filter(r=>inScope(context,r) && categoryOf(r)===categoryOf(task) && lead.receiptIds.includes(r.id));
+      const facts=receipts.map(r=>r.mapped?.dealer ?? r.values?.dealer);
+      const keys=new Set(facts);
+      const store=keys.size===1 && stores.find(s=>s.id===facts[0]);
+      if (!store) return {error:'原生线索 '+lead.sourceLeadCode+' 的门店归属无法唯一核对，保留原事项。'};
+      covered.add(store.id);rows.push({lead,stores:[store]});
+    }
+    if (stores.some(s=>!covered.has(s.id))) return {error:'部分本轮门店无法与原生线索唯一关联，请核对逐条归属。'};
+    return {rows};
+  }
+
+  function planRoundStoreDispatch(state,context,task,item,policy) {
+    const base={stage:'blocked',stores:[],targets:[],auditEnabled:policy.auditEnabled===true};
+    if (!validRoundItem(task,item)) return {...base,reason:'任务、轮次或下发模板版本已变化。'};
+    try {
+      const selection=roundStoreSelection(state,context,task,item);
+      if (selection?.snapshot) base.selectionProof=structuredClone(selection.snapshot);
+      if (selection?.status==='empty') return {...base,stage:'empty',reason:'本轮未选择意向门店，请补充确认。'};
+      if (selection?.status!=='available' || !selection.stores?.length) {
+        const issue=window.DIntentStoreIdentity?.inspectSetIssues?.(context,task,item.confirmedStoreSet || item.originalStoreSet);
+        return {...base,reason:selection?.reason || '本轮门店来源或身份暂时无法核对。',
+          ...(issue?.correctable?{correction:issue}:{})};
+      }
+      const stores=selection.stores.map(s=>({...s,id:s.code}));
+      if (stores.some(s=>typeof s.id!=='string'||!s.id||s.id.trim()!==s.id||s.brandId!==context.scope.tenant.brandId)) {
+        return {...base,reason:'本轮门店的编码、来源或品牌无效。'};
+      }
+      const codes=new Set(stores.map(s=>s.id));
+      if (codes.size!==stores.length) return {...base,reason:'本轮门店身份存在歧义，请核对。'};
+      base.stores=stores;
+      if (policy.dispatchScope!==roundStoreScope || policy.validationError || policy.error || typeof policy.auditEnabled!=='boolean') {
+        return {...base,reason:policy.validationError || policy.error || '原绑定模板的办理设置暂不可用。'};
+      }
+      const routes=r18Targets(context,policy,stores);
+      if (routes.error) return {...base,reason:routes.error,...(routes.correctable?{correction:routes}:{})};
+      base.targets=routes.targets;
+      const fields=deliveryOutput(task,policy,item.type);
+      if (fields.error) return {...base,reason:fields.error};
+      const lineage=r18Lineage(state,context,task,stores);
+      if (lineage.error) return {...base,reason:lineage.error};
+      const mapped=deliveryMappedFields(policy.template,{...taskIntakeValues(task,originalIntake(state,context,task)),
+        dealer:stores.length===1?stores[0].id:stores.map(s=>s.id)},policy,fields.entries);
+      const leads=lineage.rows.map(({lead,stores:owned})=>({
+        kind:'native',sourceLeadCode:lead.sourceLeadCode,localLeadCode:lead.sourceLeadCode,sourceApplicationId:lead.sourceApplicationId,
+        receiptIds:[...lead.receiptIds],storeCodes:owned.map(s=>s.id),stores:structuredClone(owned),
+        ...(owned.length===1?{storeId:owned[0].id,storeName:owned[0].name}:{}),
+        mappedFields:deliveryMappedFields(policy.template,{...lead.values,originalKey:lead.sourceLeadCode,
+          dealer:owned.length===1?owned[0].id:owned.map(s=>s.id)},policy,fields.entries)
+      }));
+      const fingerprint=JSON.stringify([item.taskId,item.roundId,item.templateId,item.templateVersion,item.type,
+        policy.auditEnabled,stores,routes.targets,mapped,leads,getDeliveryNurtureResult(task)]);
+      return {...base,stage:'ready',mapped,leads,fingerprint,reason:''};
+    } catch (_) { return {...base,reason:'本轮门店、接收目标或原始资料暂不可核对。'}; }
+  }
+
+  function r18SetState(state,context,task,item,status,reason) {
+    const delivery={...item,status,reason};
+    applyDeliveryReview(state,context,task,delivery,reason);
+    task.nextAt='';
+    return delivery;
+  }
+
+  // Stage the whole submit in the caller's transaction. A round completion,
+  // supplement and admin approval each save exactly once at their own boundary.
+  function sendRoundStoreDispatch(state,context,task,item,policy,view,operator) {
+    const sentAt=new Date().toISOString(),nurtureResult=getDeliveryNurtureResult(task);
+    const stores=structuredClone(view.stores),targets=structuredClone(view.targets);
+    const leads=view.leads.map(row=>({...row,nurtureResult}));
+    const delivery={...item,...operator,reason:'',status:'已下发',simulated:true,sentAt,stores,targets,leads,
+      mode:stores.length===1?'oneToOne':'oneToMany',modeLabel:stores.length+' 家意向门店',
+      auditStatus:policy.auditEnabled?'审核通过':'无需审核',mappedFields:view.mapped,
+      ...(targets.length===1?{target:targets[0]}:{}),
+      ...(policy.target?.application?{application:structuredClone(policy.target.application),
+        externalId:'MOCK-DELIVERY-'+task.skynet.roundId}:{})};
+    const byId=new Map(leads.flatMap(lead=>lead.receiptIds.map(id=>[id,lead])));
+    state.skynetReceipts=(state.skynetReceipts||[]).map(row=>{
+      if (!inScope(context,row) || categoryOf(row)!==categoryOf(task)) return row;
+      const lead=byId.get(row.id);
+      const anchor=row.id===task.skynet.intakeId;
+      if (!lead && !anchor) return row;
+      const targetIds=lead ? targets.filter(t=>t.storeCodes.some(code=>lead.storeCodes.includes(code))).map(t=>t.id) : [];
+      return {...row,...(anchor?{deliveryPlan:structuredClone(delivery)}:{}),
+        ...(lead?{taskId:task.taskId,localLeadCode:lead.localLeadCode,sourceLeadCode:lead.sourceLeadCode,nurtureResult,
+          leadDelivery:{status:'已下发',sentAt,stores:lead.stores,storeCodes:lead.storeCodes,
+            ...(lead.storeId?{storeId:lead.storeId,storeName:lead.storeName}:{}),
+            ...(policy.targetType==='internalTenant'?{receiverTenantIds:targetIds}:{}),mappedFields:lead.mappedFields}}:{}),
+        ...(anchor && [...r18Pending,'待下发审核'].includes(row.status)?{status:'已下发',reason:'已下发（模拟）。'}:{})};
+    });
+    Object.assign(task,{taskStatus:'已结束',waitReason:'',skynet:{...task.skynet,delivery,endReason:'已下发',
+      processing:{...task.skynet.processing,status:'已结束',destination:'已下发'}}});
+    if (policy.target?.application) appendScenarioEvidence(task,'下发',policy.target.application,'外部系统下发','success',
+      '已向所选应用模拟提交本轮门店集合。',{externalId:delivery.externalId,at:sentAt});
+    return {ok:true,delivery};
+  }
+
+  function settleRoundStoreDispatch(state,context,task,item,policy,view) {
+    if (view.stage!=='ready') {
+      const status=view.stage==='empty'?'下发待确认':'下发待核对';
+      return r18SetState(state,context,task,{...item,stores:view.stores},status,view.reason);
+    }
+    if (policy.auditEnabled) return r18SetState(state,context,task,{...item,stores:view.stores,
+      targets:view.targets},'待下发','本轮门店已确定，等待负责坐席提交审核。');
+    return sendRoundStoreDispatch(state,context,task,item,policy,view,{trigger:'automatic',operatorName:'系统自动执行'}).delivery;
+  }
+
+  function enterRoundStoreDispatch(state,context,task,plan,policy) {
+    const old=task.skynet.delivery;
+    if (old) return old;
+    const item={...deliveryBinding(task.skynet),dispatchScope:roundStoreScope,
+      taskId:task.taskId,roundId:task.skynet.roundId,enteredAt:new Date().toISOString(),status:'待下发',
+      event:plan.event,action:plan.action,type:plan.deliveryGate?.type || 'intent',
+      typeLabel:plan.deliveryGate?.typeLabel,typeSource:plan.deliveryGate?.type?'deliveryGate':'compatibilityDefault',
+      targetType:policy.targetType,auditEnabled:policy.auditEnabled,
+      ...(policy.target?{target:structuredClone(policy.target)}:{}),
+      decisionEvidence:{outcome:plan.outcome,deliveryGate:structuredClone(plan.deliveryGate || {})}};
+    const preview=planRoundStoreDispatch(state,context,task,item,policy);
+    item.originalStoreState=preview.stage==='empty'?'empty':preview.stores.length?'selected':'unavailable';
+    if (preview.selectionProof) item.originalStoreSet=preview.selectionProof;
+    return settleRoundStoreDispatch(state,context,task,item,policy,preview);
+  }
+
+  function confirmRoundCandidates(context,task) {
+    if (isWorkbenchDeliverySample(task,context)) {
+      const stores=roundSampleStores(context);
+      return {status:'available',field:{id:'SAMPLE-STORE',type:'multiselect'},signature:JSON.stringify(stores),
+        rows:stores.map(store=>({value:store.value,label:store.name,store}))};
+    }
+    return window.DIntentStoreIdentity?.candidatesSet?.(context,task);
+  }
+
+  function r18Preview(state,context,task) {
+    const item=task?.skynet?.delivery;
+    if (!canDispatchDelivery(state,context,task) || !validRoundItem(task,item) || !window.DReview21.isLatest(state)) {
+      return {ok:false,stage:'blocked',error:'本事项已变化或不在本人办理范围内。'};
+    }
+    const policy=taskDeliveryPolicy(state,context,task);
+    const view=planRoundStoreDispatch(state,context,task,item,policy);
+    const confirmationAllowed=view.stage==='empty' && !item.confirmedStoreSet;
+    const problem=view.correction;
+    const lockedStores=(problem?.validStores||[]).map(s=>({...s,id:s.id||s.code}));
+    const problemValues=problem?.problemValues||[];
+    const choices=confirmationAllowed||problem?confirmRoundCandidates(context,task):null;
+    const blockedCodes=new Set(lockedStores.map(s=>s.id));
+    const candidates=choices?.status==='available' ? choices.rows.filter(row=>{
+      if (blockedCodes.has(row.store.code)) return false;
+      return !problem || policy.targetType!=='internalTenant' ||
+        !r18Targets(context,policy,[{...row.store,id:row.store.code}]).error;
+    }) : [];
+    const correctionAllowed=Boolean(problem && problemValues.length && candidates.length>=problemValues.length &&
+      lockedStores.every(store=>choices?.rows.some(row=>row.value===store.value&&row.store.code===store.id)));
+    const signature=JSON.stringify([context.account.id,task.tenant,task.taskId,item.roundId,item.enteredAt,item.status,
+      item.review?.status||'',view.stage,view.fingerprint||view.reason,lockedStores,problemValues,choices?.signature||'']);
+    return {ok:true,stage:view.stage,stores:view.stores,targets:view.targets,
+      reason:choices && choices.status!=='available'?choices.reason || view.reason:view.reason,
+      signature,auditEnabled:policy.auditEnabled,confirmationAllowed,correctionAllowed,lockedStores,
+      problemValues,neededReplacements:problemValues.length,
+      candidates:candidates.map(({value,label,store})=>({value,label,store:{code:store.code,name:store.name}})),
+      multiple:choices?.field?.type==='multiselect'};
+  }
+
+  function captureConfirmedSet(context,task,values) {
+    const choices=confirmRoundCandidates(context,task);
+    if (choices?.status!=='available' || !Array.isArray(values) || !values.length ||
+        values.some(v=>typeof v!=='string'||!choices.rows.some(r=>r.value===v)) ||
+        (choices.field.type!=='multiselect' && new Set(values).size!==1)) return {error:'请确认当前字段可选的有效意向门店。'};
+    const ids=[...new Set(values)];
+    if (isWorkbenchDeliverySample(task,context)) return {snapshot:{stores:choices.rows.filter(r=>ids.includes(r.value)).map(r=>r.store)}};
+    const visits=(task.followupHistory||[]).filter(v=>v.roundId===task.roundId && (!v.taskId || v.taskId===task.taskId));
+    if (visits.length>1) return {error:'本轮正式回访记录不唯一，请先核对。'};
+    const native=window.document?.querySelector?.('iframe[data-native-module="cloud"]')?.contentWindow;
+    const schema=window.DReview21DccFollowupFields?.taskForm?.(task,native,context);
+    if (!schema) return {error:'原任务的门店填写字段不可用。'};
+    const latest=visits[0] || {taskId:task.taskId,roundId:task.roundId};
+    const selected=choices.rows.filter(r=>ids.includes(r.value));
+    const multiple=choices.field.type==='multiselect';
+    const options={...latest.options},details={...latest.details};
+    const aliases=['intentStore',choices.field.id,'field:'+choices.field.id];
+    for (const k of aliases) if(k==='intentStore'||Object.hasOwn(options,k)||Object.hasOwn(details,k)) {
+      options[k]=multiple?ids:ids[0];details[k]=multiple?selected.map(r=>r.label):selected[0].label;
+    }
+    const proposed={...latest,options,details};
+    if (latest.fieldLinkageSnapshot) {
+      const checked=window.DFieldLinkageWorkbench?.validate?.(task,schema,proposed,context,latest.fieldLinkageSnapshot);
+      if (!checked?.ok) return {error:'所选门店不符合原次字段联动，或原次填写依据已失效。'};
+    }
+    const captured=window.DIntentStoreIdentity?.captureSet?.(context,task,schema,proposed);
+    if (captured?.status!=='available' || !captured.snapshot) return {error:captured?.reason || '所选门店身份暂不可核对。'};
+    return {snapshot:captured.snapshot};
+  }
+
+  function r18Resume(state,context,task,{values,expectedSignature}={}) {
+    const view=r18Preview(state,context,task);
+    if (!view.ok || !expectedSignature || view.signature!==expectedSignature) {
+      return {error:view.error || '本轮事项或接收依据已变化，请重新打开后核对。'};
+    }
+    const item=task.skynet.delivery,operator=taskSeat(state,context,task);
+    if (!operator || task.callState) return {error:'当前无法办理本轮下发事项。'};
+    let next=item;
+    if (values!==undefined) {
+      if (!view.confirmationAllowed && !view.correctionAllowed) return {error:'本轮已有意向门店，请使用已保存的门店集合。'};
+      if (!Array.isArray(values) || !values.length) return {error:'请选择要确认的本轮门店。'};
+      let selected=values;
+      if (view.correctionAllowed) {
+        const chosen=values.map(id=>view.candidates.find(row=>row.value===id));
+        const codes=new Set(chosen.map(row=>row?.store.code));
+        if (chosen.some(row=>!row) || codes.size!==view.neededReplacements || chosen.length!==view.neededReplacements) {
+          return {error:'请逐一纠正问题门店，保留其他已核对的门店。'};
+        }
+        selected=[...view.lockedStores.map(store=>store.value),...values];
+      }
+      const confirmation=captureConfirmedSet(context,task,selected);
+      if (confirmation.error) return confirmation;
+      next={...item,confirmedStoreSet:structuredClone(confirmation.snapshot),
+        confirmation:{at:new Date().toISOString(),accountId:operator.account.id,seatId:operator.seat.id}};
+      if (view.correctionAllowed) next.corrections=[...(item.corrections||[]),{...next.confirmation,
+        before:structuredClone(item.confirmedStoreSet || item.originalStoreSet || task.followupHistory?.find(v=>v.roundId===task.roundId)?.intentStoreSet || {stores:view.stores}),
+        problemValues:[...view.problemValues],retained:view.lockedStores.map(store=>store.id),selected:[...values],
+        after:structuredClone(confirmation.snapshot)}];
+    } else if(view.stage==='empty') return {error:'请先确认本轮意向门店。'};
+    const policy=taskDeliveryPolicy(state,context,task);
+    const prepared=planRoundStoreDispatch(state,context,task,next,policy);
+    if (values!==undefined && prepared.stage!=='ready') return {error:prepared.reason || '补充门店尚无法通过完整核对。'};
+    if (prepared.stage!=='ready' && values===undefined && item.status==='下发待核对' && prepared.reason===item.reason) {
+      return {error:prepared.reason};
+    }
+    return saveRoundMutation(state,task,()=>{
+      if (prepared.stage==='ready' && values===undefined && item.status==='待下发' && policy.auditEnabled) {
+        const actor={operatorSeatId:operator.seat.id,operatorAccountId:operator.account.id,operatorName:operator.account.name};
+        const submission=submittedDeliveryReview(task,item,policy,{mode:prepared.stores.length===1?'oneToOne':'oneToMany',
+          targets:prepared.targets,stores:prepared.stores,assignments:[],values:{},roundOutput:[]},actor,'');
+        submission.review={...submission.review,stores:structuredClone(prepared.stores),
+          roundStoreFingerprint:prepared.fingerprint};
+        applyDeliveryReview(state,context,task,submission,reviewSubmitted);
+        return {ok:true,delivery:submission};
+      }
+      return {ok:true,delivery:settleRoundStoreDispatch(state,context,task,next,policy,prepared)};
+    },'本轮下发事项未保存，请重试。');
+  }
+
   function enterDelivery(state, context, task, plan, policy) {
+    if (policy.dispatchScope===roundStoreScope && !policy.directStore && plan.action!=='不经培育直接下发') {
+      return enterRoundStoreDispatch(state,context,task,plan,policy);
+    }
     const automatic = automaticDelivery(policy);
     const output = automatic ? deliveryOutput(task,policy,plan.deliveryGate?.type) : {entries:[]};
     if (output.error) {
@@ -1015,6 +1368,8 @@
         !policy.legacy ? {auditEnabled:policy.auditEnabled,target:{...policy.target}} : {}),
       auditStatus:policy.auditEnabled ? '待提交审核' : '无需审核',
       ...(!direct ? pendingDeliveryType(deliveryTypeEvidence(plan.deliveryGate)) : {}),
+      ...(!direct ? {typeSource:plan.deliveryGate?.type && (!plan.deliveryGate.outcome || plan.deliveryGate.outcome==='matched') ?
+        'deliveryGate' : 'compatibilityDefault'} : {}),
       ...deliveryTypeEvidence(plan.deliveryGate)
     };
     if (automatic) {
@@ -1047,6 +1402,8 @@
       delivery.mappedFields = delivery.leads.find(lead=>lead.receiptIds.includes(receipt.id))?.mappedFields;
       receipt.leadDelivery = {status:'已下发',storeId:policy.directStore.id,storeName:policy.directStore.name,sentAt:delivery.sentAt};
     }
+    // Applying an item may have replaced the receipt array transactionally.
+    receipt=(state.skynetReceipts||[]).find(row=>row.id===receipt.id) || receipt;
     receipt.status = delivery.status;
     receipt.reason = task.waitReason || '已按配置目标自动下发（模拟）。';
     receipt.deliveryPlan = {...delivery,taskId:task.taskId,roundId:task.skynet.roundId};
@@ -1204,7 +1561,8 @@
       seat?.enabled && seat.accountId===current.account.id && seat.tenant===state.tenant &&
       (!seat.brandId || seat.brandId===current.scope.tenant.brandId) && seat.bindingState==='已关联' &&
       !state.records.some(row=>row.ownerId===seat.id && isWorkbenchDeliverySample(row,current) &&
-        ['待下发','待下发审核'].includes(row.skynet.delivery?.status)));
+        row.skynet.deliveryTemplateVersion===workbenchDeliveryDemo.version &&
+        (r18Pending.has(row.skynet.delivery?.status) || row.skynet.delivery?.status==='待下发审核')));
   }
 
   function stageWorkbenchDeliverySamples(state,context) {
@@ -1219,7 +1577,7 @@
       ...draft.skynetReceipts.map(row=>phoneNumber(row.mapped?.phone || row.values?.phone))]);
     const profile = settings.intakeFieldProfile(context,category.value);
     const leadAt = new Date(Date.now()+8*3600000).toISOString().slice(0,16);
-    const {id,version,name,source,store} = workbenchDeliveryDemo;
+    const {id,version,name,source} = workbenchDeliveryDemo;
     const binding = {deliveryTemplateId:id,deliveryTemplateVersion:version,deliveryTemplateName:name};
     const samples = [];
     let phoneIndex = 1;
@@ -1236,7 +1594,12 @@
       draft.skynetReceipts.unshift(receipt);
       const task = createTask(draft,receipt,binding);
       task.ownerId = state.seatId;
-      task.visitDetails = {intentStore:store.value};
+      const selected=type.value==='intent'?[]:roundSampleStores(context);
+      task.visitDetails={};task.followupResult=type.value==='intent'?'意向线索下发':'战败';
+      task.followupHistory=[{taskId:task.taskId,roundId:task.roundId,roundNumber:1,
+        visitId:task.roundId+'-DEMO-VISIT',at:receipt.receivedAt,seat:task.ownerId,
+        callMode:'人工外呼',result:task.followupResult,demoStores:selected}];
+      task.followupCount=1;
       const plan = {action:'进入下发判断',actions:['进入下发判断'],event:roundCompleteEvent,
         outcome:'matched',conditions:[],deliveryGate:{type:type.value,typeLabel:type.label}};
       assignTaskPlan(task,receipt,plan,{requiredMode:'',status:'待下发',waitReason:'模拟线索待坐席确认下发。'});
@@ -2004,7 +2367,7 @@
               ...(task.skynet.delivery ? {'下发状态':task.skynet.delivery.status} : {}),
               ...assignmentEvidence(receipt.nurtureProcessing?.allocation)};
             detail.next = receipt.taskRelation === '接续在途任务' ? '原轮次 · ' + task.taskStatus :
-              task.skynet.delivery ? '待坐席手动下发' : task.taskStatus;
+              task.skynet.delivery?.status || task.taskStatus;
           } else {
             detail.action = '转待处理';
           }
@@ -2054,6 +2417,7 @@
   function deliveryState(task) {
     if (!isTask(task)) return null;
     const saved = task.skynet.delivery;
+    if (saved?.dispatchScope===roundStoreScope) return structuredClone(saved);
     if (['已下发','待下发审核'].includes(saved?.status)) return structuredClone(saved);
     if (saved?.status === '待下发') {
       const pending = {mode:'oneToOne',roundId:task.skynet.roundId,...structuredClone(saved),
@@ -2202,7 +2566,14 @@
   }
 
   function recordWecomAssignment(task,wecom) {
-    task.skynet = {...task.skynet,wecom,processing:{...task.skynet.processing,destination:wecom.status}};
+    const entries=task.skynet.wecomEntries||[];
+    // Keep the entry event separate from push success and subsequent reassignments.
+    const firstEntry=task.taskStatus==='待企微培育' && wecom.roundId && wecom.roundId===task.roundId &&
+      !entries.some(item=>item.roundId===wecom.roundId) &&
+      !(task.skynet.wecom?.roundId===wecom.roundId || wecom.firstPushedAt);
+    task.skynet = {...task.skynet,wecom,
+      ...(firstEntry?{wecomEntries:[...entries,{roundId:wecom.roundId,at:new Date().toISOString()}]}:{}),
+      processing:{...task.skynet.processing,destination:wecom.status}};
     task.waitReason = wecom.reason;
   }
 
@@ -2378,17 +2749,26 @@
   }
 
   function finishWecomVisit(state, context, task, wecom, facts, at, nativeWindow) {
-    const {result,note,intentLevel,leadStatus} = facts;
+    const {result,note,intentLevel,leadStatus,storeSelection} = facts;
     const {workWeChat,...evidence} = wecom;
     const completion = {...evidence,status:'已收到企微完成回包',reason:'本轮企微完成回包已登记。',completedAt:at};
     const details = {...(intentLevel ? {intentLevel} : {}),...(leadStatus ? {leadStatus} : {})};
     const visit = {taskId:task.taskId,roundId:wecom.roundId,roundNumber:currentRoundNumber(task),visitId:wecom.visitId,
-      date:state.today,seat:wecom.seatId,callMode:'企微培育',result,note,leadStatus,details,
+      date:state.today,seat:wecom.seatId,operatorAccountId:context.account.id,
+      operatorName:state.seats?.find(seat=>seat.id===wecom.seatId)?.name || context.account.name,
+      callMode:'企微培育',result,note,leadStatus,details,
       detailFields:[...(intentLevel ? [['intentLevel','意向等级']] : []),...(leadStatus ? [['leadStatus','线索状态']] : [])],
       at,wecom:completion};
+    if (storeSelection) {
+      visit.options={intentStore:storeSelection.value};
+      visit.details.intentStore=storeSelection.label;
+      visit.detailFields.push(['intentStore','意向门店']);
+      visit.intentStoreSet=storeSelection.snapshot;
+      visit.intentStoreSetState={version:2,status:'available'};
+    }
     task.skynet = {...task.skynet,wecom:{...completion,workWeChat}};
     Object.assign(task,{followupResult:result,followupNote:note,lastFollowupAt:state.today,nextAt:'',
-      visitDetails:details,visitOptionValues:details,followupHistory:[...(task.followupHistory || []),visit],
+      visitDetails:details,visitOptionValues:{...details,...visit.options},followupHistory:[...(task.followupHistory || []),visit],
       followupCount:Number(task.followupCount || 0) + 1});
     if (intentLevel) task.intentLevel = intentLevel;
     return completeRound(state,context,task,{nativeWindow});
@@ -2424,6 +2804,19 @@
           !wecom.progressHistory?.some(item=>item.callbackId === request.callbackId)) {
         const facts = wecomCallbackFacts(context,task,request);
         if (facts.error) return facts;
+        if (request.roundStoreValues!==undefined) {
+          if (!Array.isArray(request.roundStoreValues) || !usesRoundIntentStores(state,context,task)) return {error:'本轮企微门店数据与原模板不符。'};
+          if (request.roundStoreValues.length) {
+            const choices=confirmRoundCandidates(context,task);
+            if (!choices?.signature || request.roundStoreSignature!==choices.signature) return {error:'企微回包门店字段或选项已变化，请重新核对。'};
+            const captured=captureConfirmedSet(context,task,request.roundStoreValues);
+            if (captured.error) return captured;
+            const chosen=choices.rows.filter(row=>request.roundStoreValues.includes(row.value));
+            facts.storeSelection={snapshot:captured.snapshot,
+              value:choices.field.type==='multiselect'?chosen.map(row=>row.value):chosen[0].value,
+              label:choices.field.type==='multiselect'?chosen.map(row=>row.label):chosen[0].label};
+          }
+        }
         return saveRoundMutation(state,task,()=>{
           appendScenarioEvidence(task,'转企微跟进',wecom.application,'企微完成回包','success','本轮企微完成回包已登记。',
             {externalId:request.callbackId || wecom.visitId,at});
@@ -2444,6 +2837,10 @@
   }
 
   function deliveryTargetWarning(state, context, task) {
+    if (task?.skynet?.delivery?.dispatchScope===roundStoreScope) {
+      if (!taskSeat(state,context,task)) return '';
+      return task.skynet.delivery.reason || '';
+    }
     if (!taskSeat(state,context,task) || deliveryState(task)?.status !== '待下发') return '';
     const policy = taskDeliveryPolicy(state,context,task);
     if (policy.error) return policy.error;
@@ -2520,7 +2917,7 @@
     if (!operator) return {error:'仅当前跟进坐席可补录本任务的意向门店。'};
     if (!window.DReview21.isLatest(state)) return {error:window.DReview21.saveFailure(state)};
     const pending=deliveryState(task),roundId=task.skynet.roundId;
-    if (task.taskStatus!=='待下发' || pending?.status!=='待下发' || pending.roundId!==roundId ||
+    if (pending?.dispatchScope===roundStoreScope || task.taskStatus!=='待下发' || pending?.status!=='待下发' || pending.roundId!==roundId ||
         task.roundId!==roundId || ['pending','approved'].includes(pending.review?.status) || pending.sentAt || task.callState ||
         window.DLeadRatingWorkbench?.pending?.(task) ||
         task.ratingEvaluation?.status==='pending' && task.ratingEvaluation.request?.roundId===roundId) {
@@ -2617,6 +3014,9 @@
   }
 
   function canDispatchDelivery(state, context, task) {
+    const item=task?.skynet?.delivery;
+    if (item?.dispatchScope===roundStoreScope) return Boolean(taskSeat(state,context,task) && validRoundItem(task,item) &&
+      r18Pending.has(item.status) && task.taskStatus===item.status && !item.sentAt);
     if (!taskSeat(state,context,task) || !['已结束','待下发'].includes(task.taskStatus) ||
         deliveryState(task)?.status !== '待下发') return false;
     const policy = taskDeliveryPolicy(state,context,task);
@@ -2874,6 +3274,15 @@
     return Number.isFinite(value) ? String(value) : clean(value);
   }
 
+  function aiResultValues(record,details=record?.aiDetails) {
+    const scalar = value => taskResultText(value && typeof value==='object' ?
+      value.code ?? value.value ?? value.id ?? value.label ?? value.name : value);
+    const intent = scalar(record?.aiIntentLevel ?? record?.intentionLevel ?? record?.intentLevel ??
+      details?.aiIntentLevel ?? details?.intentionLevel ?? details?.intentLevel);
+    const status = scalar(record?.aiLeadStatus ?? record?.leadStatus ?? details?.aiLeadStatus ?? details?.leadStatus);
+    return {...(intent ? {aiIntentLevel:intent} : {}),...(status ? {aiLeadStatus:status} : {})};
+  }
+
   function matchingRoundCalls(state, context, task, visit, nativeWindow, preferHandoff = false) {
     const nativeContext = nativeWindow?.DNativeContext?.context;
     const nativeCalls = accountScope(context).every((value,index) => value === accountScope(nativeContext)[index]) &&
@@ -2950,7 +3359,7 @@
 
   function previousCallEvidence(state, context, task, nurture, {nativeWindow,callMode,tags} = {}) {
     const latest = task.followupHistory?.at(-1);
-    const visit = latest?.roundId === task.roundId ? latest : null;
+    const visit = latest?.roundId === task.roundId && (!latest.taskId || latest.taskId===task.taskId) ? latest : null;
     const completed = task.skynet.lastRound?.roundId === task.roundId ? task.skynet.lastRound : null;
     const planned = plannedRoundMethod(task,nurture);
     const handoff = predictiveRoundHandoff(state,context,task,planned,nativeWindow);
@@ -2981,21 +3390,29 @@
     const readTags=rawTags==null ? undefined : [...new Set([...(normalizedCallTags(rawTags)||[]),
       ...(Array.isArray(rawTags)?rawTags:[rawTags]).flatMap(item=>item&&typeof item==='object' ?
         [item.tagId,item.id,item.platformTagId].filter(value=>typeof value==='number'||typeof value==='string').map(String) : [])])];
-    const rawStatus=call?.aiCallStatus ?? call?.callStatus ?? call?.status ?? (handoff?.transferred ? undefined : visit?.aiCallStatus);
-    const domain=call?.statusDomain || call?.rawStatusDomain || 'DCC_LOCAL_LABEL';
+    const visitIsAi = nurtureMethod(visit?.callMode || visit?.callType)==='AI 外呼';
+    const linkedMode = nurtureMethod(call?.callType || call?.callMode || call?.mode);
+    const finalCall = call && call.aiResultFinal!==false &&
+      (linkedMode==='AI 外呼' || explicit && !linkedMode && visitIsAi) ? call : null;
+    const finalVisit = !handoff?.transferred && visitIsAi && visit.aiResultFinal!==false &&
+      (finalCall || !explicit && !calls.length) ? visit : null;
+    const rawStatus=finalCall?.aiCallStatus ?? finalCall?.callStatus ?? finalCall?.status ?? finalVisit?.aiCallStatus;
+    const domain=finalCall?.statusDomain || finalCall?.rawStatusDomain || 'DCC_LOCAL_LABEL';
     const normalize=nativeWindow?.DFlowNormalizeStatus;
-    const rawCode=call?.rawStatusCode ?? rawStatus;
+    const rawCode=finalCall?.rawStatusCode ?? rawStatus;
     const status=normalize?.('DCC_LOCAL_LABEL',domain,taskResultText(rawCode));
-    const trustedStatus=taskResultText(rawStatus);
+    const trustedStatus=taskResultText(rawStatus ?? rawCode);
     return {...base,aiSupplierId:clean(call?.supplierId || (!handoff?.transferred &&
       (visit?.aiSupplierId || task.skynet.processing?.targetTaskSupplierId || profile?.supplierId))),
       aiTags:readTags,
+      ...aiResultValues({aiIntentLevel:finalVisit?.aiIntentLevel,aiLeadStatus:finalVisit?.aiLeadStatus},finalVisit?.aiDetails),
+      ...aiResultValues(finalCall),
       aiCallStatus:status?.state==='KNOWN' ? status.value : domain==='DCC_LOCAL_LABEL' ? (trustedStatus==='未接听'?'无人接听':trustedStatus) : '',
-      aiDurationSeconds:settings.durationSeconds(call?.durationSeconds ?? call?.duration ?? (handoff?.transferred ? undefined : visit?.durationSeconds))};
+      aiDurationSeconds:settings.durationSeconds(finalCall?.durationSeconds ?? finalCall?.duration ?? finalVisit?.durationSeconds)};
 
   }
 
-  function currentRoundFacts(task, intake, {result,details,options,note,nextAt,completedAt,callStatus,leadStatus,tags,callMethod,aiSupplierId,aiTags,aiCallStatus,aiDurationSeconds}) {
+  function currentRoundFacts(task, intake, {result,details,options,note,nextAt,completedAt,callStatus,leadStatus,tags,callMethod,aiSupplierId,aiTags,aiCallStatus,aiDurationSeconds,aiIntentLevel,aiLeadStatus}) {
     const deliveryFollowup = {details,options,result,note,nextAt,completedAt};
     if (callMethod === '企微培育') {
       const intentLevel = clean(details?.intentLevel);
@@ -3009,7 +3426,7 @@
         leadStatus:clean(leadStatus) || clean(details?.leadStatus) || clean(task.leadStatus) ||
           clean(task.skynet.lastRound?.leadStatus) || clean(intake.leadStatus),
         ...(callMethod ? {callMethod} : {}),...(tags === undefined ? {} : {callTags:tags}),
-        ...(callMethod==='AI 外呼' ? {aiSupplierId,aiTags,aiCallStatus,aiDurationSeconds} : {})}
+        ...(callMethod==='AI 外呼' ? {aiSupplierId,aiTags,aiCallStatus,aiDurationSeconds,aiIntentLevel,aiLeadStatus} : {})}
     };
   }
 
@@ -3045,7 +3462,8 @@
     }
     // A frozen legacy template still handles only the original workbench event.
     const legacyEvent = '回访完成';
-    if (processing?.followupRoundId === task.roundId && processing.event !== legacyEvent) return null;
+    if (processing?.followupRoundId === task.roundId && processing.event !== legacyEvent &&
+        !processing.waitingForFieldLinkage) return null;
     const decision = planFor(nurture,legacyEvent,facts,{delivery});
     return {...decision,round:facts.round,legacyFallback:decision.outcome === 'notMatched'};
   }
@@ -3059,7 +3477,12 @@
 
   function recordRound(task, latest, plan, processing) {
     const strategy = task.skynet.strategyPath?.at(-1);
+    const captured=latest.intentLevelSnapshot || (task.followupSchema?.roundId===latest.roundId &&
+      window.DReview21DccFollowupFields?.captureIntentLevel?.(task,task.followupSchema,latest));
     const round = {...plan.round,roundId:latest.roundId,at:latest.at || new Date().toISOString(),
+      ...(captured && captured.taskId===task.taskId && captured.roundId===latest.roundId &&
+        (plan.round?.predictiveHandoff?.transferred!==true || nurtureMethod(latest.callMode||latest.callType)==='AI 外呼')
+        ? {intentLevelSnapshot:structuredClone(captured)}:{}),
       action:plan.action,ruleNumber:plan.ruleNumber,outcome:plan.outcome,
       ...(latest.wecom ? {visitId:latest.visitId} : {}),
       ...(processing.deliveryGate ? {deliveryGate:processing.deliveryGate} : {}),
@@ -3073,81 +3496,9 @@
     if (round.leadStatus) task.leadStatus = round.leadStatus;
   }
 
-  function applyAiFieldLinkage(state, context, task, latest, nativeWindow) {
-    if (nurtureMethod(latest.callMode || latest.callType || task.callMode || task.callType) !== 'AI 外呼') return null;
-    if (!taskSeat(state,context,task)) return {denied:true};
-    const processing = task.skynet.processing;
-    if (closedTasks.has(task.taskStatus) ||
-        processing?.followupRoundId === task.roundId && !canRetryDecision(processing)) return {skip:true};
-    try {
-      const engine = window.DFieldLinkageRules;
-      if (!engine?.read || !engine?.evaluate || !engine?.validate) return {error:'填写联动模块未就绪，请刷新后重新核对 AI 外呼结果。'};
-      const stored = engine.read(context);
-      if (!stored.ok) return {error:stored.error || 'AI 外呼填写联动配置无法读取。'};
-      const snapshot = latest.fieldLinkageSnapshot;
-      const applies = stored.rules.some(rule=>rule.enabled && rule.assignmentRuleId === task.skynet.assignmentRuleId &&
-        rule.categoryId === categoryOf(task) && engine.modeConfig(rule,'ai'));
-      if (!applies && !snapshot) return null;
-      const fields = window.DReview21DccFollowupFields;
-      const bridge = window.DFieldLinkageWorkbench;
-      const native = nativeWindow || window.document?.querySelector?.('iframe[data-native-module="cloud"]')?.contentWindow;
-      const schema = task.followupSchema?.roundId === task.roundId ? task.followupSchema : fields?.taskForm(task,native,context);
-      if (!schema || !Array.isArray(schema.fields) || schema.categoryId !== categoryOf(task) || !bridge?.values) {
-        return {error:'AI 外呼结果的分类填写字段无法核对。'};
-      }
-      const values = bridge.values(schema.fields,latest);
-      const input = {context,categoryId:schema.categoryId,assignmentRuleId:task.skynet.assignmentRuleId,
-        assignmentRuleVersion:task.skynet.assignmentRuleVersion,callMode:'AI 外呼',fields:schema.fields,values,
-        ...(snapshot ? {snapshot} : {})};
-      const evaluated = engine.evaluate(input);
-      const checked = evaluated.ok ? engine.validate({...input,values:evaluated.values,snapshot:evaluated.snapshot}) : evaluated;
-      if (!checked.ok) return {error:(checked.errors || [checked.error || 'AI 外呼填写联动校验未通过。'])
-        .map(error=>typeof error === 'string' ? error : error.message || error.error).filter(Boolean).join('；')};
-      const visit = structuredClone(latest), details = {...visit.details}, options = {...visit.options};
-      const taskDetails = {...task.visitDetails}, taskOptions = {...task.visitOptionValues};
-      const captured = evaluated.snapshot.fields || [];
-      const labels = new Map(visit.detailFields || []);
-      const updates = {};
-      for (const ref of captured) {
-        const field = schema.fields.find(item=>item.id === ref.id);
-        const key = fields.fieldKey(field) || 'field:' + field.id;
-        const value = evaluated.values[field.id];
-        if (field.type==='text' || field.type==='textarea') {
-          if (!evaluated.changes.some(change=>change.fieldId===field.id)) continue;
-          details[key]=taskDetails[key]=value;labels.set(key,field.label);
-          if (key==='visitDesc') updates.followupNote=visit.note=value;
-          continue;
-        }
-        const ids = Array.isArray(value) ? value : value ? [value] : [];
-        const selected = ids.map(id=>field.options.find(option=>(option.id || option.value) === id));
-        if (selected.some(option=>!option)) return {error:'AI 外呼联动结果引用的选项已失效。'};
-        const display = selected.map(option=>option.label || option.id || option.value);
-        details[key] = field.type === 'multiselect' ? display : display[0] || '';
-        options[key] = field.type === 'multiselect' ? ids : ids[0] || '';
-        taskDetails[key] = details[key];taskOptions[key] = options[key];labels.set(key,field.label);
-        const semantic = selected[0] && (selected[0].businessKey || selected[0].label || selected[0].id || selected[0].value) || '';
-        if (key === 'visitResult') updates.followupResult = visit.result = semantic;
-        if (key === 'intentLevel') updates.intentLevel = semantic;
-      }
-      Object.assign(visit,{details,options,detailFields:[...labels],fieldLinkageSnapshot:checked.snapshot,
-        fieldLinkageOriginalValues:visit.fieldLinkageOriginalValues ||
-          Object.fromEntries(captured.map(field=>[field.id,values[field.id] ?? '']))});
-      const keys = ['visitDetails','visitOptionValues','followupHistory',...Object.keys(updates)];
-      const previous = new Map(keys.map(key=>[key,{present:Object.hasOwn(task,key),value:task[key]}]));
-      Object.assign(task,updates,{visitDetails:taskDetails,visitOptionValues:taskOptions,
-        followupHistory:[...task.followupHistory.slice(0,-1),visit]});
-      return {visit,rollback:()=>{for (const [key,before] of previous) {
-        if (before.present) task[key]=before.value;else delete task[key];
-      }}};
-    } catch (_) { return {error:'AI 外呼填写联动暂时无法核对，原返回结果已保留。'}; }
-  }
-
-  function holdAiFieldLinkage(task, latest, error) {
-    const warning = 'AI 外呼填写联动待核对：' + error;
-    task.skynet = {...task.skynet,processing:{...task.skynet.processing,status:'待处理',
-      destination:'待核对 AI 返回字段',waitingForFieldLinkage:true,followupRoundId:latest.roundId}};
-    Object.assign(task,{taskStatus:'待处理',waitReason:warning});
-    return {status:'待处理',action:'填写联动待核对',warning};
+  function closedAiFollowup(task,visit) {
+    return closedTasks.has(task.taskStatus) &&
+      nurtureMethod(visit.callMode || visit.callType || task.callMode || task.callType)==='AI 外呼';
   }
 
   function roundFollowupInput(visit) {
@@ -3159,20 +3510,15 @@
   function completeRound(state, context, task, {callStatus,leadStatus,nativeWindow} = {}) {
     if (!window.DReview21.isLatest(state)) return null;
     if (window.DLeadRatingWorkbench?.pending(task)) return {status:task.taskStatus,action:'线索评级中',warning:task.waitReason};
-    let latest = task?.followupHistory?.at(-1);
-    if (!latest?.roundId || latest.roundId !== task.roundId || latest.result !== task.followupResult || latest.seat !== task.ownerId) return null;
+    const latest = task?.followupHistory?.at(-1);
+    if (!latest?.roundId || latest.roundId !== task.roundId || latest.result !== task.followupResult ||
+        latest.seat !== task.ownerId || closedAiFollowup(task,latest)) return null;
     const book = settings.read(state);
-    const nurture = task.skynet && settings.version(book,'nurtureTemplates',task.skynet.nurtureTemplateId,task.skynet.nurtureTemplateVersion);
-    const predictive = task.skynet && window.DPredictiveAiHandoff && plannedRoundMethod(task,nurture)==='预外呼';
-    const aiLinkage = predictive ? null : applyAiFieldLinkage(state,context,task,latest,nativeWindow);
-    if (aiLinkage?.denied || aiLinkage?.skip) return null;
-    if (aiLinkage?.error) return holdAiFieldLinkage(task,latest,aiLinkage.error);
-    latest = aiLinkage?.visit || latest;
     const input = {...roundFollowupInput(latest),nativeWindow,
       callMethod:nurtureMethod(latest.callMode || latest.callType),
       callStatus:callStatus || latest.contact,leadStatus:leadStatus || latest.leadStatus};
     const plan = roundDecision(book,state,context,task,input);
-    if (!plan) { aiLinkage?.rollback();return null; }
+    if (!plan) return null;
     return applyCompletedRound(state,context,task,book,latest,input,plan);
   }
 
@@ -3250,10 +3596,14 @@
       const labels=normalizedCallTags(event.aiTags);
       const tags=labels===undefined ? undefined : [...new Set([...labels,...(Array.isArray(event.aiTags)?event.aiTags:[event.aiTags])
         .flatMap(tag=>tag && typeof tag==='object' ? [tag.tagId,tag.id,tag.platformTagId].map(taskResultText).filter(Boolean) : [])])];
+      const startedAt=clean(event.startedAt ?? event.startTime ?? event.beginTime ?? event.callAt);
+      const aiSummary=clean(event.aiSummary ?? event.callSummary ?? event.summary);
       call={...scope,callType:'AI 外呼',predictiveParentCallId:clean(event.predictiveCallId),aiResultFinal:true,
         supplierId:clean(event.supplierId),...(tags!==undefined ? {aiSupplierTags:tags} : {}),
-        aiCallStatus:clean(event.aiCallStatus),durationSeconds:settings.durationSeconds(event.durationSeconds),
-        aiResult:clean(event.result),aiDetails:structuredClone(event.details || {}),endedAt:clean(event.endedAt)};
+        aiCallStatus:clean(event.aiCallStatus ?? event.callStatus),durationSeconds:settings.durationSeconds(event.durationSeconds),
+        ...aiResultValues(event,{}),
+        ...(startedAt ? {startedAt} : {}),...(aiSummary ? {aiSummary} : {}),
+        aiResult:clean(event.result),aiDetails:structuredClone(event.aiDetails ?? event.details ?? {}),endedAt:clean(event.endedAt)};
     }
     const calls=state.callRecords || [];
     const existing=calls.find(row=>row.taskId===scope.taskId&&row.roundId===scope.roundId&&historicalRowInScope(row,current)&&callIdentity(row)===id);
@@ -3480,7 +3830,7 @@
     if (!followupEvents.has(event) || !taskSeat(state,context,task) || reachedDelivery(task) || !clean(input.result)) return null;
     const previous = task.skynet.processing;
     if (previous?.followupRoundId && previous.followupRoundId === task.roundId &&
-        (!canRetryDecision(previous) || previous.event !== event)) return null;
+        (!canRetryDecision(previous) || previous.event !== event && !previous.waitingForFieldLinkage)) return null;
     const {nurtureTemplateId,nurtureTemplateVersion} = task.skynet;
     const nurture = settings.version(book,'nurtureTemplates',nurtureTemplateId,nurtureTemplateVersion);
     if (!nurture || nurture.strategyTree === true || nurture.categoryId !== categoryOf(task)) return null;
@@ -3494,22 +3844,17 @@
   function completeFollowup(state, context, task, {event = '回访完成',callStatus,nativeWindow} = {}) {
     if (!window.DReview21.isLatest(state)) return null;
     if (window.DLeadRatingWorkbench?.pending(task)) return {status:task.taskStatus,action:'线索评级中',warning:task.waitReason};
-    let latest = task?.followupHistory?.at(-1);
-    if (!latest?.roundId || latest.roundId !== task.roundId || latest.result !== task.followupResult || latest.seat !== task.ownerId) return null;
-    const aiLinkage = applyAiFieldLinkage(state,context,task,latest,nativeWindow);
-    if (aiLinkage?.denied || aiLinkage?.skip) return null;
-    if (aiLinkage?.error) return holdAiFieldLinkage(task,latest,aiLinkage.error);
-    latest = aiLinkage?.visit || latest;
+    const latest = task?.followupHistory?.at(-1);
+    if (!latest?.roundId || latest.roundId !== task.roundId || latest.result !== task.followupResult ||
+        latest.seat !== task.ownerId || closedAiFollowup(task,latest)) return null;
     const book = settings.read(state);
     const plan = followupDecision(book,state,context,task,{
       event,...roundFollowupInput(latest),callStatus:callStatus || latest.contact,nativeWindow
     });
-    if (!plan) { aiLinkage?.rollback();return null; }
+    if (!plan) return null;
     const unmatched = plan.outcome === 'notMatched';
     const previous = task.skynet.processing;
-    if (unmatched && !(previous?.followupRoundId === latest.roundId && canRetryDecision(previous))) {
-      aiLinkage?.rollback();return null;
-    }
+    if (unmatched && !(previous?.followupRoundId === latest.roundId && canRetryDecision(previous))) return null;
     const policy = deliveryActions.has(plan.action) ? taskDeliveryPolicy(state,context,task,book,plan.deliveryGate?.type) : null;
     if (policy?.error) return holdDeliveryPlan(task,plan,policy,latest);
     const processing = processingFor(plan,context);
@@ -3622,6 +3967,7 @@
   }
 
   function previewDelivery(state, context, task, requestedMode, storeIds, fallbackStoreId, receiverTenantIds) {
+    if (task?.skynet?.delivery?.dispatchScope===roundStoreScope) return {error:'请通过本轮实际门店预览下发明细。'};
     if (!canDispatchDelivery(state,context,task)) return {error:'当前任务不在本人待下发范围内。'};
     if (!window.DReview21.isLatest(state)) return {error:window.DReview21.saveFailure(state)};
     const policy = taskDeliveryPolicy(state,context,task);
@@ -3808,7 +4154,7 @@
     state.skynetReceipts = (state.skynetReceipts || []).map(receipt=>
       receipt.id === task.skynet.intakeId && inScope(context,receipt)
         ? {...receipt,deliveryPlan:structuredClone(delivery),
-          ...(['待下发','待下发审核'].includes(receipt.status) ? {status:delivery.status,reason} : {})} : receipt);
+          ...([...r18Pending,'待下发审核'].includes(receipt.status) ? {status:delivery.status,reason} : {})} : receipt);
   }
 
   function saveDeliveryReview(state, context, task, delivery, reason) {
@@ -3843,6 +4189,7 @@
     if (!operator) return {error:'当前账号不是本任务的跟进坐席。'};
     if (!window.DReview21.isLatest(state)) return {error:window.DReview21.saveFailure(state)};
     const pending = deliveryState(task);
+    if (pending?.dispatchScope===roundStoreScope) return {error:'请按本轮实际门店核对下发事项。'};
     if (pending?.status === '已下发') return {error:'本任务已下发。'};
     if (pending?.status === '待下发审核') return {error:'本任务已提交管理员审核。'};
     if (pending?.status !== '待下发' || !['已结束','待下发'].includes(task.taskStatus)) {
@@ -3962,6 +4309,16 @@
     }
     const policy = taskDeliveryPolicy(state,current,task);
     if (policy.error || !policy.auditEnabled) return {error:policy.error || '原下发审核配置不能核对。'};
+    if (pending.dispatchScope===roundStoreScope) {
+      if (policy.dispatchScope!==roundStoreScope || !validRoundItem(task,pending)) return {error:'原任务或模板绑定已变化。'};
+      const view=planRoundStoreDispatch(state,current,task,pending,policy);
+      if (view.stage!=='ready' || prior.roundStoreFingerprint!==view.fingerprint) {
+        return {error:(view.reason || '本轮门店、归属、字段或接收目标已变化。')+' 请驳回原申请后重新核对。'};
+      }
+      return saveRoundMutation(state,task,()=>sendRoundStoreDispatch(state,current,task,{...pending,review},policy,view,
+        {trigger:'manual',operatorAccountId:prior.submittedBy,operatorSeatId:prior.submittedSeatId,operatorName:prior.submittedByName}),
+        '审核下发未保存，请重试。');
+    }
     if (!prior.selection) return {error:'原申请的下发明细无法核对，请驳回后由坐席重新提交。'};
     const {mode,storeIds,fallbackStoreId,receiverTenantIds} = prior.selection;
     const prepared = prepareDispatch(state,current,task,policy,{requestedMode:mode,storeIds,fallbackStoreId,receiverTenantIds});
@@ -4045,6 +4402,12 @@
     const selection = nurtureDecision.directDeliveryTarget || direct?.directDeliveryTarget;
     const type = selection ? {} : pendingDeliveryType(direct || deliveryTypeEvidence(nurtureDecision.deliveryGate));
     const policy = selection ? directDeliveryPolicy(context,receipt,template,selection) : deliveryPolicy(context,template,type.type);
+    if (!selection && template?.dispatchScope===roundStoreScope) {
+      const handling=settings.deliveryHandling(template,type.type);
+      return {...binding,...type,dispatchScope:roundStoreScope,outcome:'roundStores',targetType:handling.deliveryTargetType,
+        auditEnabled:handling.auditEnabled,status:direct?.status ||
+          ('命中后按本轮意向门店办理；未选择门店时进入下发待确认，目标齐备后'+(handling.auditEnabled?'由负责坐席提审。':'自动提交。'))};
+    }
     if (policy.error) return {...binding,...type,outcome:'unknown',status:policy.error};
     const automatic = automaticDelivery(policy);
     return {...binding,templateName:binding.templateName || template.name,outcome:automatic ? 'automatic' : 'pending',
@@ -4113,6 +4476,7 @@
     const number = Number(defaultNumber ?? 1);
     const round = {result:previous.result,callStatus:previous.callStatus,intentLevel:previous.intentLevel,callMethod,
       ...(callMethod==='AI 外呼' ? {aiSupplierId:clean(sourceFacts?.aiSupplierId),aiTags:normalizedCallTags(sourceFacts?.tags),
+        ...aiResultValues({aiIntentLevel:sourceFacts?.aiIntentLevel,aiLeadStatus:sourceFacts?.aiLeadStatus},sourceFacts?.aiDetails),
         aiCallStatus:clean(sourceFacts?.callStatus),aiDurationSeconds:settings.durationSeconds(sourceFacts?.durationSeconds)} : {}),
       number:Number.isInteger(number) && number > 0 ? number : undefined,
       leadStatus:clean(roundFacts?.leadStatus) || clean(facts.leadStatus)};
@@ -4271,7 +4635,7 @@
     nurtureMethod,roundSupplementFields,supplementRound,
     completeRound,completeFollowup,applyPredictiveResult,tickColdNurture:(state,context)=>tickColdNurture(state,context),deliveryState,canDispatchDelivery,deliveryTargetWarning,
     wecomAssignmentState,wecomSeatEligibility,assignWecomSeat,wecomWorkbenchState,simulateWecomAction,
-    workbenchNativeLeads,deliveryTargets,deliveryReceiverOptions,internalDeliveryMatch,confirmIntentStore,previewDelivery,dispatchDelivery,
+    usesRoundIntentStores,r18Preview,r18Resume,workbenchNativeLeads,deliveryTargets,deliveryReceiverOptions,internalDeliveryMatch,confirmIntentStore,previewDelivery,dispatchDelivery,
     deliveryReviewRequired,deliveryReviewQueue,reviewDelivery,generateDeliveryReviewSamples
   });
 })();

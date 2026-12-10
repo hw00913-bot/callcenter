@@ -140,7 +140,8 @@
     const catalog = taskCatalog(record,native,context);
     if (!catalog) return unavailable('暂时无法读取本任务的填写字段。');
     const {tenant,model,source,row,linked}=catalog;
-    if (row) return {label:row.label,categoryId:row.id,fields:model.fields(row.id,source)};
+    if (row) return {label:row.label,categoryId:row.id,categoryVersion:row.configurationVersion,
+      profileSummaryFields:row.profileSummaryFields,fields:model.fields(row.id,source)};
 
     // The original demo tasks also work before an administrator opens the brand catalog.
     if (!linked && record.demoTask && categoryId(record.category) &&

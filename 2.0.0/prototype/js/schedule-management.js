@@ -128,7 +128,7 @@
     const current=settings.workHours(state);
     const [start,end]=current || settings.workHours();
     const modal=DUI.dialog('工作时间配置',`<form class="schedule-shift-form" novalidate>
-      <p class="schedule-shift-note">按北京时间每天生效，包含开始及结束分钟。命中人工外呼分配策略的新任务，在工作时间内按规则自动分配，非工作时间转管理员分配，不自动补派。该配置不改变班次。</p>
+      <p class="schedule-shift-note">按北京时间每天生效，包含开始及结束分钟。自动分配和管理员指派人工外呼任务都使用此工作时间。进入工作时间后，从当天已排班的坐席中分配。时段外的任务保留在待分配列表，可在工作时间内指派。</p>
       ${current?'':'<p class="schedule-shift-note">原配置无法读取，已带入默认时间，请核对后保存。</p>'}
       <div class="schedule-shift-edit schedule-work-hours-edit">
         <label class="field"><span>开始时间</span><input type="time" name="workStart" value="${e(start)}" required></label>

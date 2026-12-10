@@ -9,15 +9,11 @@
   const canManage=context=>Boolean(engine()?.canManage(context));
   const canView=context=>canManage(context) || Boolean(DSession.allowed('PAGE-2223',context));
   const copy=value=>structuredClone(value);
-  const callModes=[['ai','AI 外呼'],['human','人工外呼/预外呼']];
-  const modeLabel=mode=>callModes.find(([key])=>key===mode)?.[1] || '';
-  let editorSequence=0;
+  const humanLabel='人工外呼 / 预外呼';
   const emptyBranch=()=>({conditions:[{fieldId:'',values:[]}],targetFieldId:'',action:'restrict',values:[],required:true});
   const branchEmpty=branch=>!branch || !branch.targetFieldId && !(branch.values || []).length && !branch.prefillText &&
     !(branch.conditions || []).some(condition=>condition.fieldId || condition.values?.length);
-  const modeConfig=(rule,mode)=>engine()?.modeConfig ? engine().modeConfig(rule,mode) :
-    rule?.modeConfigs ? rule.modeConfigs[mode] || null : mode==='human' && rule?.conditions ? rule : null;
-  const configuredModes=rule=>callModes.filter(([mode])=>Boolean(modeConfig(rule,mode)));
+  const humanConfig=rule=>engine().modeConfig(rule,'human');
 
   const categoryOf=(catalog,id)=>catalog?.categories?.find(category=>category.id===id);
   const assignmentOf=(catalog,id)=>catalog?.assignmentRules?.find(rule=>rule.id===id);
@@ -74,9 +70,7 @@
     if(!rule.assignmentRuleId)return ['待绑定分配规则'];
     if(!category)return ['原分配规则已停用、移除或不在当前范围'];
     if(rule.categoryId!==category.categoryId)issues.push('原分配规则与二级分类不一致，请重新绑定');
-    const modes=configuredModes(rule);
-    if(!modes.length)issues.push('请至少配置 AI 外呼或人工外呼/预外呼中的一边');
-    for(const [mode,label] of modes)issues.push(...branchIssues(modeConfig(rule,mode),category).map(issue=>label+'：'+issue));
+    issues.push(...branchIssues(humanConfig(rule),category));
     return issues;
   }
   function conditionText(rule,category) {
@@ -89,12 +83,9 @@
       (rule.values || []).map(value=>optionLabel(fieldOf(category,rule.targetFieldId),value)).join(' / ')+
       (rule.required?'；必须填写':'；沿用字段原有必填设置');
   }
-  function modeSummary(rule,category,render) {
-    return configuredModes(rule).map(([mode,label])=>label+'：'+render(modeConfig(rule,mode),category)).join('；');
-  }
-  function modeSummaryMarkup(rule,category,render) {
-    const modes=configuredModes(rule);
-    return modes.length ? modes.map(([mode,label])=>'<div class="fl-mode-summary"><span>'+e(label)+'</span>'+e(render(modeConfig(rule,mode),category))+'</div>').join('') : '尚未配置任一呼叫方式';
+  function ruleSummary(rule,category,render) {
+    const branch=humanConfig(rule);
+    return branch ? render(branch,category) : '';
   }
   function feedback(view,message,isError=false) {
     const node=view.root.querySelector('[data-fl-feedback]');
@@ -115,11 +106,11 @@
     if(!active(view) || sequence!==view.sequence)return;
     view.loading=false;
     if(!stored.ok || !catalog?.ok){view.error=stored.error || stored.message || catalog?.error || catalog?.message || '读取失败，请重试。';draw(view);return;}
-    view.rules=stored.rules || [];view.revision=stored.revision;view.catalog=catalog;draw(view);
+    view.rules=(stored.rules || []).filter(humanConfig);view.revision=stored.revision;view.catalog=catalog;draw(view);
   }
   function accept(view,result,message) {
     if(!result?.ok){feedback(view,result?.error || result?.message || '操作未保存，请重试。',true);return false;}
-    view.rules=result.rules || readState().rules || view.rules;
+    view.rules=(result.rules || readState().rules || view.rules).filter(humanConfig);
     view.revision=result.revision;draw(view);DUI.toast(message);return true;
   }
   function draw(view) {
@@ -135,7 +126,7 @@
       const invalid=issuesFor(rule,view.catalog).length>0;
       const state=invalid?'invalid':rule.enabled?'enabled':'disabled';
       const category=sourceFor(rule,view.catalog);
-      const text=[rule.name,assignmentName(rule,view.catalog),categoryLabel(categoryOf(view.catalog,rule.categoryId)),modeSummary(rule,category,conditionText),modeSummary(rule,category,effectText)].join(' ').toLowerCase();
+      const text=[rule.name,assignmentName(rule,view.catalog),categoryLabel(categoryOf(view.catalog,rule.categoryId)),ruleSummary(rule,category,conditionText),ruleSummary(rule,category,effectText)].join(' ').toLowerCase();
       return (!filters.assignment || (filters.assignment==='__unbound__'?!rule.assignmentRuleId:rule.assignmentRuleId===filters.assignment)) &&
         (!filters.category || rule.categoryId===filters.category) && (!filters.status || state===filters.status) &&
         (!filters.keyword || text.includes(filters.keyword.toLowerCase()));
@@ -156,7 +147,7 @@
         ${records.length?records.map(rule=>{
           const category=sourceFor(rule,view.catalog),assignment=assignmentOf(view.catalog,rule.assignmentRuleId),issues=issuesFor(rule,view.catalog);
           const versions=[rule.assignmentRuleVersion?'配置时 '+versionLabel(rule.assignmentRuleVersion):'',assignment?.version&&assignment.version!==rule.assignmentRuleVersion?'当前 '+versionLabel(assignment.version):''].filter(Boolean).join(' · ');
-          return `<tr data-fl-rule="${e(rule.id)}"><td><strong>${e(rule.name)}</strong><div class="fl-mode-tags">${configuredModes(rule).map(([mode,label])=>`<span data-fl-configured-mode="${mode}">${e(label)}</span>`).join('')}</div>${issues.length?'<small class="fl-repair">待修复：'+e(issues.join('；'))+'</small>':''}</td><td>${e(assignmentName(rule,view.catalog))}${versions?'<small>'+e(versions)+'</small>':''}</td><td>${e(categoryLabel(categoryOf(view.catalog,rule.categoryId)) || '原分类已失效（'+rule.categoryId+'）')}</td><td>${modeSummaryMarkup(rule,category,conditionText)}</td><td>${modeSummaryMarkup(rule,category,effectText)}</td><td><span class="status-badge ${issues.length?'warning':rule.enabled?'success':''}">${issues.length?'待修复':rule.enabled?'已启用':'已停用'}</span>${issues.length?'<small>原状态：'+(rule.enabled?'启用':'停用')+'</small>':''}</td><td>${e(time(rule.updatedAt))}</td><td><div class="table-actions"><button type="button" data-fl-edit="${e(rule.id)}">${writable?'编辑':'查看'}</button>${writable?`<button type="button" data-fl-toggle="${e(rule.id)}"${!rule.enabled && issues.length?' disabled title="修复后才可启用"':''}>${rule.enabled?'停用':'启用'}</button><button type="button" class="fl-delete" data-fl-delete="${e(rule.id)}">删除</button>`:''}</div></td></tr>`;
+          return `<tr data-fl-rule="${e(rule.id)}"><td><strong>${e(rule.name)}</strong><div class="fl-mode-tags"><span data-fl-configured-mode="human">${e(humanLabel)}</span></div>${issues.length?'<small class="fl-repair">待修复：'+e(issues.join('；'))+'</small>':''}</td><td>${e(assignmentName(rule,view.catalog))}${versions?'<small>'+e(versions)+'</small>':''}</td><td>${e(categoryLabel(categoryOf(view.catalog,rule.categoryId)) || '原分类已失效（'+rule.categoryId+'）')}</td><td>${e(ruleSummary(rule,category,conditionText))}</td><td>${e(ruleSummary(rule,category,effectText))}</td><td><span class="status-badge ${issues.length?'warning':rule.enabled?'success':''}">${issues.length?'待修复':rule.enabled?'已启用':'已停用'}</span>${issues.length?'<small>原状态：'+(rule.enabled?'启用':'停用')+'</small>':''}</td><td>${e(time(rule.updatedAt))}</td><td><div class="table-actions"><button type="button" data-fl-edit="${e(rule.id)}">${writable?'编辑':'查看'}</button>${writable?`<button type="button" data-fl-toggle="${e(rule.id)}"${!rule.enabled && issues.length?' disabled title="修复后才可启用"':''}>${rule.enabled?'停用':'启用'}</button><button type="button" class="fl-delete" data-fl-delete="${e(rule.id)}">删除</button>`:''}</div></td></tr>`;
         }).join(''):`<tr><td colspan="8"><div class="fl-empty"><h2>${view.rules.length?'没有符合条件的规则':'尚未配置填写联动规则'}</h2><p>${view.rules.length?'调整分配规则、分类、状态或关键词后重新查询。':'新建规则 → 选择适用分配规则 → 读取填写字段 → 配置联动。规则保存后才会生效。'}</p>${!view.rules.length?'<p class="fl-example">示例：当回访结果为指定值时，将意向级别限制为所选分配规则填写字段中的部分等级。此处仅作文字说明，不会自动创建规则。</p>':''}</div></td></tr>`}
       </tbody></table></div><div class="fl-pagination"><span>第 ${view.page} / ${pages} 页 · 每页 ${view.pageSize} 条</span><div><button type="button" class="btn" data-fl-page="${view.page-1}"${view.page<=1?' disabled':''}>上一页</button><button type="button" class="btn" data-fl-page="${view.page+1}"${view.page>=pages?' disabled':''}>下一页</button></div></div></div>`;
     body.querySelector('[data-fl-query]').onclick=()=>{
@@ -213,29 +204,24 @@
     if(!original && readonly)return;
     const expectedRevision=view.revision,catalog=view.catalog;
     const draft=original?copy(original):{name:'',assignmentRuleId:'',categoryId:'',enabled:false};
-    const branches=Object.fromEntries(callModes.map(([mode])=>[mode,copy(modeConfig(original,mode) || emptyBranch())]));
-    let selectedMode=modeConfig(original,'ai')?'ai':modeConfig(original,'human')?'human':'ai';
-    const current=()=>branches[selectedMode];
+    let branch=copy(humanConfig(original) || emptyBranch()),preview={};
+    const current=()=>branch,previewValues=()=>preview;
     const assignments=catalog.assignmentRules || [],initialAssignment=assignmentOf(catalog,draft.assignmentRuleId);
-    const previewByMode={ai:{},human:{}},previewValues=()=>previewByMode[selectedMode];
-    const tabBase='fl-call-mode-'+(++editorSequence);
     const modal=DUI.dialog((readonly?'查看':original?'编辑':'新建')+'填写联动规则',`<form class="fl-editor" data-fl-editor novalidate>
-      ${readonly?'<p class="fl-readonly">当前为只读查看。可切换呼叫方式，分别预览已配置的填写效果。</p>':''}
+      ${readonly?'<p class="fl-readonly">当前为只读查看，可以预览填写效果。</p>':''}
       <section data-fl-configuration><div class="fl-editor-grid"><label class="field"><span>规则名称 <b>*</b></span><input name="ruleName" value="${e(draft.name)}" maxlength="60" placeholder="例如：指定回访结果限制意向级别"></label>
         <label class="field"><span>适用分配规则 <b>*</b></span><select name="assignmentRuleId"><option value="">请选择分配规则</option>${draft.assignmentRuleId && !initialAssignment?`<option value="${e(draft.assignmentRuleId)}" disabled selected>${e(assignmentName(draft,catalog))}（原分配规则已失效）</option>`:''}${assignments.map(rule=>`<option value="${e(rule.id)}"${draft.assignmentRuleId===rule.id?' selected':''}>${e(assignmentOption(rule))}</option>`).join('')}</select></label>
         <label class="field"><span>所属二级分类</span><input name="categoryLabel" data-fl-bound-category value="${e(initialAssignment?.categoryLabel || categoryLabel(categoryOf(catalog,draft.categoryId)))}" readonly placeholder="选择分配规则后自动读取"></label></div>
         <p class="fl-help fl-source-help" data-fl-field-source></p>
         <p class="fl-editor-notice" data-fl-editor-notice role="status" hidden></p>
-        <div class="fl-mode-tabs" role="tablist" aria-label="呼叫方式">${callModes.map(([mode,label])=>`<button type="button" role="tab" id="${tabBase}-${mode}" aria-controls="${tabBase}-panel" data-fl-mode="${mode}">${label}<span data-fl-mode-state="${mode}"></span></button>`).join('')}</div>
-        <p class="fl-help fl-mode-help">两类呼叫方式独立配置，填写其中一边或两边均可。切换 Tab 会保留本次填写。</p>
-        <section role="tabpanel" id="${tabBase}-panel" data-fl-mode-panel>
-          <div class="fl-mode-panel-heading"><p data-fl-active-mode-label></p><button type="button" class="btn-link fl-delete" data-fl-clear-mode>清空本侧配置</button></div>
+        <section data-fl-rule-panel>
+          <div class="fl-mode-panel-heading"><p>适用呼叫方式：${e(humanLabel)}</p><button type="button" class="btn-link fl-delete" data-fl-clear-mode>清空配置</button></div>
           <section class="fl-editor-section"><div class="fl-section-heading"><h3>上游条件</h3><button type="button" class="btn" data-fl-add-condition>添加条件</button></div><p class="fl-help">不同条件之间为“并且（AND）”；同一条件内选择多个值，任意一个匹配即可（OR）。</p><div data-fl-conditions></div></section>
           <section class="fl-editor-section"><h3>下游联动结果</h3><div class="fl-editor-grid"><label class="field"><span>目标字段 <b>*</b></span><select name="targetFieldId"></select></label><label class="field"><span>联动方式 <b>*</b></span><select name="action"></select></label></div><div class="fl-target-values" data-fl-target-values></div>
-            <div class="fl-editor-checks"><label><input type="checkbox" name="required">命中后必须填写</label></div><p class="fl-help">“必须填写”仅对本侧配置生效，不会取消字段本身已有的必填设置。</p></section>
-          <details class="fl-preview-section" open><summary>预览填写效果（不保存）</summary><p class="fl-help">只预览当前呼叫方式与分配规则内的联动效果，另一侧配置不会参与本次预览。</p><div class="fl-preview-inputs" data-fl-preview-inputs></div><button type="button" class="btn" data-fl-run-preview>预览填写效果</button><section class="fl-preview-result" data-fl-preview-result aria-live="polite"><p>选择分配规则和字段后，输入上游值进行预览。</p></section></details>
+            <div class="fl-editor-checks"><label><input type="checkbox" name="required">命中后必须填写</label></div><p class="fl-help">“必须填写”在规则命中时生效，不会取消字段本身已有的必填设置。</p></section>
+          <details class="fl-preview-section" open><summary>预览填写效果（不保存）</summary><p class="fl-help">按当前分配规则预览外呼表单的填写效果。</p><div class="fl-preview-inputs" data-fl-preview-inputs></div><button type="button" class="btn" data-fl-run-preview>预览填写效果</button><section class="fl-preview-result" data-fl-preview-result aria-live="polite"><p>选择分配规则和字段后，输入上游值进行预览。</p></section></details>
         </section>
-        <div class="fl-editor-checks fl-rule-enabled"><label><input type="checkbox" name="enabled"${draft.enabled?' checked':''}>启用本规则</label><span class="fl-help">启用后，已配置的一侧或两侧分别用于对应呼叫方式。</span></div>
+        <div class="fl-editor-checks fl-rule-enabled"><label><input type="checkbox" name="enabled"${draft.enabled?' checked':''}>启用本规则</label></div>
       </section>
     </form>`,[
       {label:readonly?'关闭':'取消',run:close=>close()},
@@ -248,21 +234,11 @@
     const alive=()=>form.isConnected && active(view);
     const category=()=>assignmentOf(catalog,draft.assignmentRuleId);
     function fail(message) {footerMessage.textContent=message;footerMessage.hidden=false;}
-    function updateTabs() {
-      for(const [mode] of callModes) {
-        const tab=form.querySelector('[data-fl-mode="'+mode+'"]'),selected=selectedMode===mode;
-        tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;
-        const branch=branches[mode];
-        form.querySelector('[data-fl-mode-state="'+mode+'"]').textContent=branchEmpty(branch)?'未配置':branchIssues(branch,category()).length?'待补全':'已填写';
-      }
-      form.querySelector('[data-fl-mode-panel]').setAttribute('aria-labelledby',tabBase+'-'+selectedMode);
-      form.querySelector('[data-fl-active-mode-label]').textContent='当前配置：'+modeLabel(selectedMode);
-    }
     function changed(message) {
       footerMessage.hidden=true;
       notice.textContent=message || '';notice.hidden=!message;
       form.querySelector('[data-fl-preview-result]').innerHTML='<p>配置或输入已变化，请重新预览；当前草稿尚未保存。</p>';
-      updateTabs();setReadonly();
+      setReadonly();
     }
     function fieldOptions(selected,targets=false) {
       const fields=selectable(category(),targets);
@@ -305,9 +281,8 @@
     function setReadonly() {
       const assignment=category();
       config.querySelectorAll('input,textarea,select,button').forEach(control=>{
-        if(control.hasAttribute('data-fl-mode'))return;
         if(control.closest('.fl-preview-section')){control.disabled=!assignment;return;}
-        control.disabled=readonly || !assignment && Boolean(control.closest('[data-fl-mode-panel]')) ||
+        control.disabled=readonly || !assignment && Boolean(control.closest('[data-fl-rule-panel]')) ||
           control.hasAttribute('data-fl-remove-condition') && current().conditions.length===1;
       });
       form.querySelector('[data-fl-run-preview]').disabled=!assignment;
@@ -320,34 +295,23 @@
         (selectable(assignment).length?'上游可选 '+selectable(assignment).length+' 个枚举字段，下游还可选择文本字段。':'当前没有有效的上游枚举字段，请先维护该分配规则关联分类的填写配置。') :
         '请先选择适用分配规则；条件字段、目标字段和枚举均从该规则已关联的填写配置读取。';
     }
-    function selectMode(mode,focus=false) {
-      if(!callModes.some(([key])=>key===mode))return;
-      selectedMode=mode;renderConditions();renderTarget();renderPreviewInputs();updateTabs();
-      form.querySelector('[data-fl-preview-result]').innerHTML='<p>当前为'+e(modeLabel(mode))+'。输入本侧上游值后预览；另一侧草稿已保留。</p>';
-      if(focus)form.querySelector('[data-fl-mode="'+mode+'"]').focus({preventScroll:true});
+    function renderRule() {
+      renderConditions();renderTarget();renderPreviewInputs();
+      form.querySelector('[data-fl-preview-result]').innerHTML='<p>输入上游字段值后可预览填写效果。</p>';
     }
     function canonicalDraft() {
-      const result={...copy(draft),modeConfigs:Object.fromEntries(callModes.map(([mode])=>[mode,branchEmpty(branches[mode])?null:copy(branches[mode])]))};
-      for(const key of ['conditions','targetFieldId','action','values','required','prefillText'])delete result[key];
+      const result={...copy(draft),modeConfigs:{human:copy(current())}};
+      for(const key of ['conditions','targetFieldId','action','values','required','prefillText','callModeGroup'])delete result[key];
       return result;
     }
     form.elements.ruleName.addEventListener('input',()=>{draft.name=form.elements.ruleName.value;changed();});
     form.elements.assignmentRuleId.addEventListener('change',()=>{
       if(readonly)return;draft.assignmentRuleId=form.elements.assignmentRuleId.value;const assignment=category();
       draft.categoryId=assignment?.categoryId || '';draft.assignmentRuleName=assignment?.name || '';draft.assignmentRuleVersion=assignment?.version || '';
-      for(const [mode] of callModes){branches[mode]=emptyBranch();previewByMode[mode]={};}
-      renderSource();selectMode(selectedMode);changed('适用分配规则已切换，两类呼叫方式的原条件字段、条件值、目标字段及联动值已清空，请重新配置。');
+      branch=emptyBranch();preview={};
+      renderSource();renderRule();changed('适用分配规则已切换，请重新配置条件和联动结果。');
     });
-    form.querySelectorAll('[data-fl-mode]').forEach(tab=>{
-      tab.onclick=()=>selectMode(tab.dataset.flMode);
-      tab.onkeydown=event=>{
-        if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
-        event.preventDefault();const index=callModes.findIndex(([mode])=>mode===selectedMode);
-        const next=event.key==='Home'?0:event.key==='End'?callModes.length-1:(index+(event.key==='ArrowRight'?1:callModes.length-1))%callModes.length;
-        selectMode(callModes[next][0],true);
-      };
-    });
-    form.querySelector('[data-fl-clear-mode]').onclick=()=>{if(readonly)return;branches[selectedMode]=emptyBranch();previewByMode[selectedMode]={};selectMode(selectedMode);changed(modeLabel(selectedMode)+'配置已清空，另一侧配置保留；保存时至少保留一侧完整配置。');};
+    form.querySelector('[data-fl-clear-mode]').onclick=()=>{if(readonly)return;branch=emptyBranch();preview={};renderRule();changed('配置已清空，请重新填写条件和联动结果。');};
     form.querySelector('[data-fl-add-condition]').onclick=()=>{if(readonly)return;current().conditions.push({fieldId:'',values:[]});renderConditions();changed();};
     const conditionsHost=form.querySelector('[data-fl-conditions]');
     conditionsHost.addEventListener('click',event=>{
@@ -385,37 +349,35 @@
     form.querySelector('[data-fl-preview-inputs]').addEventListener('change',event=>{const input=event.target.closest('[data-fl-preview-field]');if(!input)return;previewValues()[input.dataset.flPreviewField]=input.multiple?[...input.selectedOptions].map(option=>option.value):input.value;changed();});
     form.querySelector('[data-fl-run-preview]').onclick=()=>{
       if(!alive())return;const resultHost=form.querySelector('[data-fl-preview-result]'),branch=current();
-      const issues=!category()?['请先选择适用分配规则']:branchEmpty(branch)?['当前呼叫方式尚未配置']:branchIssues(branch,category());
-      if(issues.length){resultHost.innerHTML='<p class="fl-repair">'+e(modeLabel(selectedMode))+'：请先补齐或修复配置：'+e(issues.join('；'))+'</p>';return;}
-      const temporary={...canonicalDraft(),id:draft.id || '__field_linkage_preview__',name:draft.name.trim() || '当前草稿',enabled:true,
-        modeConfigs:{ai:null,human:null,[selectedMode]:copy(branch)}};
+      const issues=!category()?['请先选择适用分配规则']:branchEmpty(branch)?['请先配置联动规则']:branchIssues(branch,category());
+      if(issues.length){resultHost.innerHTML='<p class="fl-repair">'+e(issues.join('；'))+'</p>';return;}
+      const temporary={...canonicalDraft(),id:draft.id || '__field_linkage_preview__',name:draft.name.trim() || '当前草稿',enabled:true};
       let result;try {result=engine().compute({rules:[...view.rules.filter(rule=>rule.id!==draft.id),temporary],categoryId:draft.categoryId,
-        assignmentRuleId:draft.assignmentRuleId,assignmentRuleVersion:category().version,callMode:selectedMode,fields:category().fields,values:copy(previewValues())});}
+        assignmentRuleId:draft.assignmentRuleId,assignmentRuleVersion:category().version,callMode:'human',fields:category().fields,values:copy(previewValues())});}
       catch (_) {result={ok:false,errors:['预览暂不可用，请重试。']};}
       const errors=(result.errors || []).map(item=>typeof item==='string'?item:item.message || item.error || String(item));
       if(!result.ok || errors.length){resultHost.innerHTML='<p class="fl-repair">'+e(errors.join('；') || result.error || '配置之间存在冲突，请修复后预览。')+'</p>';return;}
       const target=fieldOf(category(),branch.targetFieldId),constraint=result.constraints?.[target.id],matched=result.matchedRuleIds?.includes(temporary.id),allowed=constraint?.allowedValues || target.options.map(option=>option.value),fixed=constraint?.fixedValue;
       if(branch.action==='prefill'){
-        resultHost.innerHTML=`<strong>${e(modeLabel(selectedMode))} · ${matched?'本条规则命中':'本条规则未命中'}</strong><dl><div><dt>下游字段</dt><dd>${e(target.label)}</dd></div><div><dt>空白时预填</dt><dd>${e(result.values?.[target.id] || '不预填')}</dd></div><div><dt>是否必填</dt><dd>${constraint?.required || target.required?'是':'否'}</dd></div></dl><p class="fl-help">已有内容不会被覆盖；当前仅预览，尚未保存。</p>`;
+        resultHost.innerHTML=`<strong>${matched?'本条规则命中':'本条规则未命中'}</strong><dl><div><dt>下游字段</dt><dd>${e(target.label)}</dd></div><div><dt>空白时预填</dt><dd>${e(result.values?.[target.id] || '不预填')}</dd></div><div><dt>是否必填</dt><dd>${constraint?.required || target.required?'是':'否'}</dd></div></dl><p class="fl-help">已有内容不会被覆盖；当前仅预览，尚未保存。</p>`;
         return;
       }
-      resultHost.innerHTML=`<strong>${e(modeLabel(selectedMode))} · ${matched?'本条规则命中':'本条规则未命中'}</strong><p>${e(matched?conditionText(branch,category()):'当前上游输入尚未同时满足本条全部条件。')}</p><dl><div><dt>下游字段</dt><dd>${e(target.label)}</dd></div><div><dt>可选范围</dt><dd>${e(allowed.map(value=>optionLabel(target,value)).join(' / ') || '无可用值')}</dd></div><div><dt>固定锁定</dt><dd>${fixed!=null?e(optionLabel(target,fixed))+'（只读）':'不锁定'}</dd></div><div><dt>是否必填</dt><dd>${constraint?.required || target.required?'是':'否'}</dd></div></dl>${constraint?.ruleNames?.length?'<p class="fl-help">共同生效规则：'+e(constraint.ruleNames.join('、'))+'</p>':''}<p class="fl-help">仅预览当前呼叫方式，尚未保存。</p>`;
+      resultHost.innerHTML=`<strong>${matched?'本条规则命中':'本条规则未命中'}</strong><p>${e(matched?conditionText(branch,category()):'当前上游输入尚未同时满足本条全部条件。')}</p><dl><div><dt>下游字段</dt><dd>${e(target.label)}</dd></div><div><dt>可选范围</dt><dd>${e(allowed.map(value=>optionLabel(target,value)).join(' / ') || '无可用值')}</dd></div><div><dt>固定锁定</dt><dd>${fixed!=null?e(optionLabel(target,fixed))+'（只读）':'不锁定'}</dd></div><div><dt>是否必填</dt><dd>${constraint?.required || target.required?'是':'否'}</dd></div></dl>${constraint?.ruleNames?.length?'<p class="fl-help">共同生效规则：'+e(constraint.ruleNames.join('、'))+'</p>':''}<p class="fl-help">当前仅预览，尚未保存。</p>`;
     };
     function save(close) {
       if(!alive() || !canManage(DSession.context()))return fail('当前权限或使用范围已变化，请重新打开。');
       draft.name=form.elements.ruleName.value.trim();if(!draft.name)return fail('请填写规则名称。');
       const resultDraft=canonicalDraft();
-      for(const [mode,label] of callModes){const branch=resultDraft.modeConfigs[mode];if(!branch)continue;const issues=branchIssues(branch,category());if(issues.length){selectMode(mode);return fail(label+'：'+issues.join('；'));}}
       const issues=issuesFor(resultDraft,catalog);if(issues.length)return fail(issues.join('；'));
       let result;try {result=engine().save(DSession.context(),{rule:resultDraft,expectedRevision,catalogRevision:catalog.revision});}
       catch (_) {result={ok:false,error:'规则未保存，当前草稿已保留，请重试。'};}
       if(!result?.ok)return fail(result?.error || result?.message || '规则未保存。');close();accept(view,result,'填写联动规则已保存。');
     }
     form.onsubmit=event=>{event.preventDefault();if(!readonly)modal.buttons.at(-1).click();};
-    renderSource();selectMode(selectedMode);setReadonly();
+    renderSource();renderRule();setReadonly();
     const initialIssues=original?issuesFor(draft,catalog):[];
     if(initialIssues.length){notice.textContent='此规则待修复：'+initialIssues.join('；')+'。原引用已保留，不会自动替换。'+
-      (!draft.assignmentRuleId?'原配置：'+modeSummary(draft,categoryOf(catalog,draft.categoryId),conditionText)+' → '+modeSummary(draft,categoryOf(catalog,draft.categoryId),effectText)+'。选择分配规则后重新配置。':'');notice.hidden=false;}
+      (!draft.assignmentRuleId?'原配置：'+ruleSummary(draft,categoryOf(catalog,draft.categoryId),conditionText)+' → '+ruleSummary(draft,categoryOf(catalog,draft.categoryId),effectText)+'。选择分配规则后重新配置。':'');notice.hidden=false;}
   }
 
 
@@ -426,7 +388,7 @@
   DRolePermissions.writable=(id,context,seat)=>id===pageId?canManage(context):previousWritable(id,context,seat);
   window.Pages ||= {};
   Pages[pageId]={
-    render:()=>'<section class="platform-page field-linkage-page" data-field-linkage-page><header class="d-page-heading"><h1>填写联动规则</h1><p>按分配规则设置适用范围，从其关联的填写配置读取字段，设置上游值如何限制下游填写范围或固定值。</p></header><div data-fl-body><p role="status">正在读取填写联动规则…</p></div></section>',
+    render:()=>'<section class="platform-page field-linkage-page" data-field-linkage-page><header class="d-page-heading"><h1>填写联动规则</h1><p>用于人工外呼和预外呼的回访填写。按分配规则配置字段联动。</p></header><div data-fl-body><p role="status">正在读取填写联动规则…</p></div></section>',
     init(context) {
       const root=document.querySelector('[data-field-linkage-page]');if(!root || !canView(context))return;
       const view={root,scope:scopeKey(context),catalog:null,rules:[],revision:0,sequence:0,loading:false,error:'',filters:{assignment:'',category:'',status:'',keyword:''},page:1,pageSize:10};

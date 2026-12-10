@@ -3462,7 +3462,8 @@
     }
     // A frozen legacy template still handles only the original workbench event.
     const legacyEvent = '回访完成';
-    if (processing?.followupRoundId === task.roundId && processing.event !== legacyEvent) return null;
+    if (processing?.followupRoundId === task.roundId && processing.event !== legacyEvent &&
+        !processing.waitingForFieldLinkage) return null;
     const decision = planFor(nurture,legacyEvent,facts,{delivery});
     return {...decision,round:facts.round,legacyFallback:decision.outcome === 'notMatched'};
   }
@@ -3495,85 +3496,9 @@
     if (round.leadStatus) task.leadStatus = round.leadStatus;
   }
 
-  function applyAiFieldLinkage(state, context, task, latest, nativeWindow) {
-    if (nurtureMethod(latest.callMode || latest.callType || task.callMode || task.callType) !== 'AI 外呼') return null;
-    if (!taskSeat(state,context,task)) return {denied:true};
-    const processing = task.skynet.processing;
-    if (closedTasks.has(task.taskStatus) ||
-        processing?.followupRoundId === task.roundId && !canRetryDecision(processing)) return {skip:true};
-    try {
-      const engine = window.DFieldLinkageRules;
-      if (!engine?.read || !engine?.evaluate || !engine?.validate) return {error:'填写联动模块未就绪，请刷新后重新核对 AI 外呼结果。'};
-      const stored = engine.read(context);
-      if (!stored.ok) return {error:stored.error || 'AI 外呼填写联动配置无法读取。'};
-      const snapshot = latest.fieldLinkageSnapshot;
-      const applies = stored.rules.some(rule=>rule.enabled && rule.assignmentRuleId === task.skynet.assignmentRuleId &&
-        rule.categoryId === categoryOf(task) && engine.modeConfig(rule,'ai'));
-      if (!applies && !snapshot) return null;
-      const fields = window.DReview21DccFollowupFields;
-      const bridge = window.DFieldLinkageWorkbench;
-      const native = nativeWindow || window.document?.querySelector?.('iframe[data-native-module="cloud"]')?.contentWindow;
-      const originalSchema = task.followupSchema?.roundId === task.roundId ? task.followupSchema : fields?.taskForm(task,native,context);
-      const schema = usesRoundIntentStores(state,context,task) && window.DIntentStoreIdentity?.formSchema
-        ? window.DIntentStoreIdentity.formSchema(originalSchema) : originalSchema;
-      if (!schema || !Array.isArray(schema.fields) || schema.categoryId !== categoryOf(task) || !bridge?.values) {
-        return {error:'AI 外呼结果的分类填写字段无法核对。'};
-      }
-      const values = bridge.values(schema.fields,latest);
-      const input = {context,categoryId:schema.categoryId,assignmentRuleId:task.skynet.assignmentRuleId,
-        assignmentRuleVersion:task.skynet.assignmentRuleVersion,callMode:'AI 外呼',fields:schema.fields,values,
-        ...(snapshot ? {snapshot} : {})};
-      const evaluated = engine.evaluate(input);
-      const checked = evaluated.ok ? engine.validate({...input,values:evaluated.values,snapshot:evaluated.snapshot}) : evaluated;
-      if (!checked.ok) return {error:(checked.errors || [checked.error || 'AI 外呼填写联动校验未通过。'])
-        .map(error=>typeof error === 'string' ? error : error.message || error.error).filter(Boolean).join('；')};
-      const visit = structuredClone(latest), details = {...visit.details}, options = {...visit.options};
-      const taskDetails = {...task.visitDetails}, taskOptions = {...task.visitOptionValues};
-      const captured = evaluated.snapshot.fields || [];
-      const labels = new Map(visit.detailFields || []);
-      const updates = {};
-      for (const ref of captured) {
-        const field = schema.fields.find(item=>item.id === ref.id);
-        const key = fields.fieldKey(field) || 'field:' + field.id;
-        const value = evaluated.values[field.id];
-        if (field.type==='text' || field.type==='textarea') {
-          if (!evaluated.changes.some(change=>change.fieldId===field.id)) continue;
-          details[key]=taskDetails[key]=value;labels.set(key,field.label);
-          if (key==='visitDesc') updates.followupNote=visit.note=value;
-          continue;
-        }
-        const ids = Array.isArray(value) ? value : value ? [value] : [];
-        const selected = ids.map(id=>field.options.find(option=>(option.id || option.value) === id));
-        if (selected.some(option=>!option)) return {error:'AI 外呼联动结果引用的选项已失效。'};
-        const display = selected.map(option=>option.label || option.id || option.value);
-        details[key] = field.type === 'multiselect' ? display : display[0] || '';
-        options[key] = field.type === 'multiselect' ? ids : ids[0] || '';
-        taskDetails[key] = details[key];taskOptions[key] = options[key];labels.set(key,field.label);
-        const semantic = selected[0] && (selected[0].businessKey || selected[0].label || selected[0].id || selected[0].value) || '';
-        if (key === 'visitResult') updates.followupResult = visit.result = semantic;
-        if (key === 'intentLevel') updates.intentLevel = semantic;
-      }
-      Object.assign(visit,{details,options,detailFields:[...labels],fieldLinkageSnapshot:checked.snapshot,
-        fieldLinkageOriginalValues:visit.fieldLinkageOriginalValues ||
-          Object.fromEntries(captured.map(field=>[field.id,values[field.id] ?? '']))});
-      const intentLevelSnapshot=fields.captureIntentLevel?.(task,schema,visit);
-      if(intentLevelSnapshot)visit.intentLevelSnapshot=intentLevelSnapshot;
-      const keys = ['visitDetails','visitOptionValues','followupHistory',...Object.keys(updates)];
-      const previous = new Map(keys.map(key=>[key,{present:Object.hasOwn(task,key),value:task[key]}]));
-      Object.assign(task,updates,{visitDetails:taskDetails,visitOptionValues:taskOptions,
-        followupHistory:[...task.followupHistory.slice(0,-1),visit]});
-      return {visit,rollback:()=>{for (const [key,before] of previous) {
-        if (before.present) task[key]=before.value;else delete task[key];
-      }}};
-    } catch (_) { return {error:'AI 外呼填写联动暂时无法核对，原返回结果已保留。'}; }
-  }
-
-  function holdAiFieldLinkage(task, latest, error) {
-    const warning = 'AI 外呼填写联动待核对：' + error;
-    task.skynet = {...task.skynet,processing:{...task.skynet.processing,status:'待处理',
-      destination:'待核对 AI 返回字段',waitingForFieldLinkage:true,followupRoundId:latest.roundId}};
-    Object.assign(task,{taskStatus:'待处理',waitReason:warning});
-    return {status:'待处理',action:'填写联动待核对',warning};
+  function closedAiFollowup(task,visit) {
+    return closedTasks.has(task.taskStatus) &&
+      nurtureMethod(visit.callMode || visit.callType || task.callMode || task.callType)==='AI 外呼';
   }
 
   function roundFollowupInput(visit) {
@@ -3585,20 +3510,15 @@
   function completeRound(state, context, task, {callStatus,leadStatus,nativeWindow} = {}) {
     if (!window.DReview21.isLatest(state)) return null;
     if (window.DLeadRatingWorkbench?.pending(task)) return {status:task.taskStatus,action:'线索评级中',warning:task.waitReason};
-    let latest = task?.followupHistory?.at(-1);
-    if (!latest?.roundId || latest.roundId !== task.roundId || latest.result !== task.followupResult || latest.seat !== task.ownerId) return null;
+    const latest = task?.followupHistory?.at(-1);
+    if (!latest?.roundId || latest.roundId !== task.roundId || latest.result !== task.followupResult ||
+        latest.seat !== task.ownerId || closedAiFollowup(task,latest)) return null;
     const book = settings.read(state);
-    const nurture = task.skynet && settings.version(book,'nurtureTemplates',task.skynet.nurtureTemplateId,task.skynet.nurtureTemplateVersion);
-    const predictive = task.skynet && window.DPredictiveAiHandoff && plannedRoundMethod(task,nurture)==='预外呼';
-    const aiLinkage = predictive ? null : applyAiFieldLinkage(state,context,task,latest,nativeWindow);
-    if (aiLinkage?.denied || aiLinkage?.skip) return null;
-    if (aiLinkage?.error) return holdAiFieldLinkage(task,latest,aiLinkage.error);
-    latest = aiLinkage?.visit || latest;
     const input = {...roundFollowupInput(latest),nativeWindow,
       callMethod:nurtureMethod(latest.callMode || latest.callType),
       callStatus:callStatus || latest.contact,leadStatus:leadStatus || latest.leadStatus};
     const plan = roundDecision(book,state,context,task,input);
-    if (!plan) { aiLinkage?.rollback();return null; }
+    if (!plan) return null;
     return applyCompletedRound(state,context,task,book,latest,input,plan);
   }
 
@@ -3676,10 +3596,13 @@
       const labels=normalizedCallTags(event.aiTags);
       const tags=labels===undefined ? undefined : [...new Set([...labels,...(Array.isArray(event.aiTags)?event.aiTags:[event.aiTags])
         .flatMap(tag=>tag && typeof tag==='object' ? [tag.tagId,tag.id,tag.platformTagId].map(taskResultText).filter(Boolean) : [])])];
+      const startedAt=clean(event.startedAt ?? event.startTime ?? event.beginTime ?? event.callAt);
+      const aiSummary=clean(event.aiSummary ?? event.callSummary ?? event.summary);
       call={...scope,callType:'AI 外呼',predictiveParentCallId:clean(event.predictiveCallId),aiResultFinal:true,
         supplierId:clean(event.supplierId),...(tags!==undefined ? {aiSupplierTags:tags} : {}),
         aiCallStatus:clean(event.aiCallStatus ?? event.callStatus),durationSeconds:settings.durationSeconds(event.durationSeconds),
         ...aiResultValues(event,{}),
+        ...(startedAt ? {startedAt} : {}),...(aiSummary ? {aiSummary} : {}),
         aiResult:clean(event.result),aiDetails:structuredClone(event.aiDetails ?? event.details ?? {}),endedAt:clean(event.endedAt)};
     }
     const calls=state.callRecords || [];
@@ -3907,7 +3830,7 @@
     if (!followupEvents.has(event) || !taskSeat(state,context,task) || reachedDelivery(task) || !clean(input.result)) return null;
     const previous = task.skynet.processing;
     if (previous?.followupRoundId && previous.followupRoundId === task.roundId &&
-        (!canRetryDecision(previous) || previous.event !== event)) return null;
+        (!canRetryDecision(previous) || previous.event !== event && !previous.waitingForFieldLinkage)) return null;
     const {nurtureTemplateId,nurtureTemplateVersion} = task.skynet;
     const nurture = settings.version(book,'nurtureTemplates',nurtureTemplateId,nurtureTemplateVersion);
     if (!nurture || nurture.strategyTree === true || nurture.categoryId !== categoryOf(task)) return null;
@@ -3921,22 +3844,17 @@
   function completeFollowup(state, context, task, {event = '回访完成',callStatus,nativeWindow} = {}) {
     if (!window.DReview21.isLatest(state)) return null;
     if (window.DLeadRatingWorkbench?.pending(task)) return {status:task.taskStatus,action:'线索评级中',warning:task.waitReason};
-    let latest = task?.followupHistory?.at(-1);
-    if (!latest?.roundId || latest.roundId !== task.roundId || latest.result !== task.followupResult || latest.seat !== task.ownerId) return null;
-    const aiLinkage = applyAiFieldLinkage(state,context,task,latest,nativeWindow);
-    if (aiLinkage?.denied || aiLinkage?.skip) return null;
-    if (aiLinkage?.error) return holdAiFieldLinkage(task,latest,aiLinkage.error);
-    latest = aiLinkage?.visit || latest;
+    const latest = task?.followupHistory?.at(-1);
+    if (!latest?.roundId || latest.roundId !== task.roundId || latest.result !== task.followupResult ||
+        latest.seat !== task.ownerId || closedAiFollowup(task,latest)) return null;
     const book = settings.read(state);
     const plan = followupDecision(book,state,context,task,{
       event,...roundFollowupInput(latest),callStatus:callStatus || latest.contact,nativeWindow
     });
-    if (!plan) { aiLinkage?.rollback();return null; }
+    if (!plan) return null;
     const unmatched = plan.outcome === 'notMatched';
     const previous = task.skynet.processing;
-    if (unmatched && !(previous?.followupRoundId === latest.roundId && canRetryDecision(previous))) {
-      aiLinkage?.rollback();return null;
-    }
+    if (unmatched && !(previous?.followupRoundId === latest.roundId && canRetryDecision(previous))) return null;
     const policy = deliveryActions.has(plan.action) ? taskDeliveryPolicy(state,context,task,book,plan.deliveryGate?.type) : null;
     if (policy?.error) return holdDeliveryPlan(task,plan,policy,latest);
     const processing = processingFor(plan,context);
