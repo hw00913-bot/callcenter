@@ -6,6 +6,9 @@
   const brandIcon='<svg width="22" height="22" viewBox="0 0 128 128" fill="none" aria-hidden="true"><path d="M64 12L116 64L64 116L12 64L64 12Z" stroke="#5b9bff" stroke-width="12"></path><path d="M64 36L92 64L64 92L36 64L64 36Z" fill="#ff6b6b"></path></svg>';
   const container=()=>document.getElementById('workspace');
   const roleLabel=c=>DSession.roleLabel(c);
+  function isLegacyBusinessListLink(hash) {
+    return hash==='#PAGE-2226' && DSession.page('PAGE-2226')?.menu===false && DSession.allowed('PAGE-2204');
+  }
 
   window.Pages=window.Pages||{};
   function errorScreen(error) {
@@ -45,7 +48,19 @@
     document.getElementById('account-profile').onclick=accountProfile;
     document.getElementById('logout').onclick=()=>leave(null,()=>{try{DSession.logout();if(window.DModuleHost)DModuleHost.dispose();loginScreen();}catch(error){DUI.toast(error.message);}});
     const identity=c.account.id+'|'+c.scope.id;
-    const finish=warning=>{const now=DSession.context();if(epoch!==shellEpoch||identity!==now?.account.id+'|'+now?.scope.id)return;enteringShell=false;renderContextSelectors();document.getElementById('account-profile').disabled=false;const target=options.keepRequested&&DSession.canResume(id)?id:DSession.landing();if(target&&DSession.allowed(target))openPage(target,{initial:true});else emptyScope();if(warning)DUI.toast('坐席信息暂未读取完整，可先使用其他已授权功能。');};
+    const finish=warning=>{
+      const now=DSession.context();
+      if(epoch!==shellEpoch||identity!==now?.account.id+'|'+now?.scope.id)return;
+      enteringShell=false;
+      renderContextSelectors();
+      document.getElementById('account-profile').disabled=false;
+      const keepRequested=options.keepRequested&&DSession.canResume(id);
+      const fromBusinessListLink=!keepRequested&&isLegacyBusinessListLink(location.hash);
+      const target=keepRequested?id:fromBusinessListLink?'PAGE-2204':DSession.landing();
+      if(target&&DSession.allowed(target))openPage(target,{initial:true,menuEntry:fromBusinessListLink});
+      else emptyScope();
+      if(warning)DUI.toast('坐席信息暂未读取完整，可先使用其他已授权功能。');
+    };
     if(c.scope.kind==='tenant'&&!DSession.isPlatformContext(c)&&c.scope.tenant.modules.cloud&&c.scope.grant.modules.includes('cloud')){
       document.getElementById('app').innerHTML='<section class="platform-page"><p role="status">正在读取当前租户的坐席关联，请稍候…</p></section>';
       document.getElementById('brand-switch').disabled=true;document.getElementById('scope-switch').disabled=true;document.getElementById('account-profile').disabled=true;
@@ -152,6 +167,9 @@
     }catch(error){DUI.toast(error.message);}
   }
   window.addEventListener('storage',event=>{if(window.DOrganization&&event.key===DOrganization.key)reconcileOrganization();});
+  window.addEventListener('hashchange',()=>{
+    if(!enteringShell&&activePage&&isLegacyBusinessListLink(location.hash))openPage('PAGE-2204',{menuEntry:true});
+  });
   function boot() {try{if(DSessionError)throw DSessionError;if(window.DOrganizationError)throw DOrganizationError;const state=DSession.restore();if(!state.authenticated)loginScreen();else if(state.needsChoice)tenantScreen();else renderShell(state.pageId);}catch(error){errorScreen(error);}}
   window.DApp={openPage,finishRevoked:reconcileOrganization,recheckNavigation(){if(enteringShell)return;if(!DSession.allowed(activePage)){document.getElementById('dialog-root').innerHTML='';draftGuard=null;const id=DSession.landing();if(id)openPage(id,{initial:true});else emptyScope();}else renderNav(activePage);},currentPage:()=>activePage,setDraftGuard:guard=>{draftGuard=guard;},saveFilters:filters=>DSession.remember(activePage,filters,activeArea),refresh:()=>{DSession.refresh();if(window.DModuleHost)DModuleHost.dispose();boot();},leave};
   window.navigateTo=openPage;window.getCurrentPage=()=>activePage;
