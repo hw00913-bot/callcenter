@@ -237,12 +237,6 @@
         else mapped[field.key] = value;
       }
     }
-    if (!Object.hasOwn(mapped,'smartCode')) {
-      const codes = [...new Set(fields.filter(field => field.key.startsWith('import:') &&
-        Object.hasOwn(mapped,field.key) && settings.isSmartCodeImportField(field)).map(field => mapped[field.key]))];
-      if (codes.length === 1) mapped.smartCode = codes[0];
-      if (codes.length > 1) errors.push('SmartCode 的兼容字段值不一致，请核对导入列');
-    }
     return {mapped,errors};
   }
 
@@ -356,7 +350,8 @@
 
   function matchField(key, fields = config.fields) {
     if (key === settings.preRatingField?.key) return settings.preRatingField;
-    return fields.find(field => field.key === key) || settings.historyFields.find(field => field.key === key) ||
+    return fields.find(field => field.key === key) || config.fields.find(field => field.key === key) ||
+      settings.historyFields.find(field => field.key === key) ||
       settings.previousFields.find(field => field.key === key) || settings.roundFields?.find(field => field.key === key);
   }
 
@@ -397,8 +392,9 @@
     if (mapped.originalKey) receipt.originalKey = Array.isArray(mapped.originalKey) ? mapped.originalKey.join('|') : mapped.originalKey;
     const basicError = errors.join('、');
     const facts = factsFor(receipt);
+    const availableFields = new Set(fields.map(field => field.key));
     const details = basicError ? [] : (node.checks || []).map(check => {
-      const matched = settings.matches(check,facts);
+      const matched = settings.matches(check,facts,availableFields);
       const field = matchField(check.field,fields);
       const value = fieldValue(field,facts[check.field]);
       const condition = describeCondition(check,fields);
@@ -2277,20 +2273,23 @@
     basic.reason = '通过基础校验后按配置判断流入规则。';
     const facts = factsFor(receipt);
     const {logic,conditions} = cleaning;
-    const matched = settings.matchRule(logic,conditions,facts);
+    const fields = receipt.inputProfile.fields;
+    const availableFields = new Set(fields.map(field => field.key));
+    const matched = settings.matchRule(logic,conditions,facts,{availableFields});
     const missing = matched === null;
     const direction = missing ? null : (matched ? cleaning.onMatch : cleaning.onMismatch);
-    const conditionsText = conditions.map(condition => describeCondition(condition,receipt.inputProfile.fields));
+    const conditionsText = conditions.map(condition => describeCondition(condition,fields));
     const expression = conditionsText.join(logic === 'or' ? ' 或 ' : ' 且 ');
     const conditionText = logic === 'not' && expression ? '非（' + expression + '）' : expression || '未设限制';
     const logicText = conditions.length ? {or:'任一条件满足',not:'对整组的「与」结果取反'}[logic] || '全部条件满足' : '无附加条件';
-    const missingFields = new Set();
+    const missingFields = new Set(), unavailableFields = new Set();
     const evidence = Object.fromEntries(conditions.map((condition,index) => {
-      const checks = settings.matches(condition,facts);
-      const field = matchField(condition.field,receipt.inputProfile.fields);
-      if (checks === null) missingFields.add(field?.label || condition.field);
+      const available = availableFields.has(condition.field);
+      const checks = settings.matches(condition,facts,availableFields);
+      const field = matchField(condition.field,fields);
+      if (checks === null) (available ? missingFields : unavailableFields).add(field?.label || condition.field);
       const value = fieldValue(field,facts[condition.field]);
-      const result = checks === null ? '缺少判定值' : checks ? '满足' : '不满足';
+      const result = !available ? '当前分类未配置该字段' : checks === null ? '缺少判定值' : checks ? '满足' : '不满足';
       return ['条件 ' + (index + 1),conditionsText[index] + '（实际 ' + value + '，' + result + '）'];
     }));
     const flow = {nodeId:'flow',node:'流入规则',condition:conditionText,
@@ -2305,7 +2304,11 @@
         return;
       }
       if (missing) {
-        finishCleaningStep(receipt,flow,'待处理','流入规则缺少影响判定的字段：' + [...missingFields].join('、') + '。');
+        const reason = [
+          unavailableFields.size ? '流入规则引用了当前分类未配置的字段：' + [...unavailableFields].join('、') + '。请重新选择规则字段。' : '',
+          missingFields.size ? '流入规则缺少影响判定的字段：' + [...missingFields].join('、') + '。' : ''
+        ].join('');
+        finishCleaningStep(receipt,flow,'待处理',reason);
       } else {
         finishCleaningStep(receipt,flow,'已过滤',flow.result + '，按配置直接过滤并结束。');
       }

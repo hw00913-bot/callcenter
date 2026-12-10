@@ -357,6 +357,18 @@
     return task && task.id === receipt.recordId && (!own || own.has(receipt.taskId)) ? task : null;
   }
 
+  function originalReceiptFields(receipt, fallback) {
+    const fields = receipt.inputProfile?.fields || fallback;
+    const omitEmptyDefaults = receipt.sourceApplicationId === 'MANUAL-BATCH' || fields.some(field => field.sourceFieldId);
+    return fields.flatMap(field => {
+      const raw = receipt.values?.[field.key];
+      const value = Array.isArray(raw) ? raw.join('、') : raw;
+      if (omitEmptyDefaults && !field.sourceFieldId && !DSkynetConfig.isIntakeIdentityField(field) &&
+          (value == null || String(value).trim() === '')) return [];
+      return [[field.label,value]];
+    });
+  }
+
   function readSkynetReceipts(context, state) {
     const service = window.DSkynetIntake;
     if (!service?.canRead(context)) return [];
@@ -451,10 +463,7 @@
           ] : [])
         ].filter(([,value]) => value != null && value !== ''),
         trace:receipt.trace,
-        values:(receipt.inputProfile?.fields || config.fields).map(field => {
-          const value = receipt.values?.[field.key];
-          return [field.label, Array.isArray(value) ? value.join('、') : value];
-        }),
+        values:originalReceiptFields(receipt,config.fields),
         taskId:receipt.taskId || task?.taskId,
         canOpenTask:!!task && window.DReview21Operations?.canManage(context) && DSession.allowed('PAGE-21008', context),
         canResume:receipt.status === '处理中' && service.canSubmit(context)

@@ -17,12 +17,6 @@
     text:'text',textarea:'text',number:'number',date:'date',datetime:'datetime-local',
     select:'select',multiselect:'multiselect'
   };
-  const smartCodeImportAliases = Object.freeze(['sc','SC','SmartCode','smartCode','smartcode']);
-
-  function isSmartCodeImportField(field) {
-    return ['text','textarea'].includes(field.type) && [field.legacySourceKey,field.businessKey,field.label]
-      .some(value => ['sc','smartcode'].includes(text(value).toLowerCase()));
-  }
   const leadFields = intakeFields.filter(field =>
     ['dealer','series','channel','rChannel','leadStatus','leadAt','smartCode','projectName'].includes(field.key));
   const relatedFields = [
@@ -440,6 +434,10 @@
     return businessTypes(context).find(type => type.value === id);
   }
 
+  function isIntakeIdentityField(field) {
+    return ['originalKey','name','phone'].includes(field.key);
+  }
+
   function mappedImportField(field, definitions, categoryId) {
     const keys = field.key === 'originalKey'
       ? categoryId === 'review21-retention' ? ['clueid','hclueid','originalKey'] : ['hclueid','clueid','originalKey']
@@ -488,12 +486,10 @@
     if (!schema?.ok || schema.scope?.brandId !== source.brandId || schema.scope.tenantId !== source.tenantId ||
         schema.category?.id !== categoryId || !Array.isArray(schema.fields)) return fallback;
 
-    let mapped = 0;
-    const fields = fallback.fields.map(field => {
+    const fields = fallback.fields.flatMap(field => {
       const definition = mappedImportField(field,schema.fields,categoryId);
-      if (!definition) return field;
-      mapped++;
-      return applyImportMetadata(field,definition);
+      if (definition) return [applyImportMetadata(field,definition)];
+      return isIntakeIdentityField(field) ? [field] : [];
     });
     const used = new Set(fields.map(field=>field.sourceFieldId).filter(Boolean));
     for (const item of schema.fields) {
@@ -503,9 +499,7 @@
       fields.push(applyImportMetadata({key:'import:'+id,label:item.label,type:importTypes[item.type]},item));
       used.add(id);
     }
-    if (!used.size) return fallback;
-    const sourceLabel = mapped === fields.length ? '业务分类导入字段配置' : '业务分类导入字段配置与演示默认字段';
-    return {fields,sourceLabel};
+    return {fields,sourceLabel:'业务分类导入字段配置'};
   }
 
   function preRatingStatus(context, categoryId) {
@@ -522,9 +516,7 @@
 
   function nurtureConditionFields(event,context,categoryId) {
     const intake = intakeFieldProfile(context,categoryId).fields;
-    const configuredLead = [...leadFields.map(field =>
-      intake.find(candidate => candidate.key === field.key && candidate.sourceFieldId) || field),
-      ...intake.filter(field => field.key.startsWith('import:'))];
+    const configuredLead = intake.filter(field => leadFields.some(lead => lead.key === field.key) || field.key.startsWith('import:'));
     const definitions = followupConditions(context,categoryId);
     const currentRound = roundFields.map(field => {
       const semantic = {'round.result':'visitResult','round.intentLevel':'intentLevel','round.leadStatus':'leadStatus'}[field.key];
@@ -609,7 +601,8 @@
     return left.rank>right.rank ? 1 : left.rank<right.rank ? -1 : 0;
   }
 
-  function matches(condition, facts = {}) {
+  function matches(condition, facts = {}, availableFields) {
+    if (availableFields && !availableFields.has(condition.field)) return null;
     const raw = resolveFact(facts,condition.field);
     const aliases = Array.isArray(condition.taskValueAliases) ? condition.taskValueAliases : [];
     const expectedValues = Array.isArray(condition.value) ? condition.value : [condition.value];
@@ -643,10 +636,10 @@
     return incomparable ? null : operator === 'notEqual';
   }
 
-  function matchRule(logic, conditions, facts, {skipPrevious = false} = {}) {
+  function matchRule(logic, conditions, facts, {skipPrevious = false, availableFields} = {}) {
     const applicable = skipPrevious ? conditions.filter(condition => !condition.field.startsWith('previous.')) : conditions;
     if (!applicable.length) return conditions.length === 0;
-    const outcomes = applicable.map(condition => matches(condition,facts));
+    const outcomes = applicable.map(condition => matches(condition,facts,availableFields));
     const hasMissing = outcomes.includes(null);
     if (logic === 'or' || logic === 'not') {
       const matchedOutcome = logic === 'or' ? true : false;
@@ -1945,7 +1938,7 @@
     nurtureConditionFields,strategyConditionFields,legacyStrategyRoundFields,previousCallTagField,unlimitedStrategyField,preRatingField,preRatingOperators,preRatingStatus,
     coldRules,coldRule,coldCallbackOption,coldCallbackSelected,outboundFields,directDeliveryFieldOptions,
     cleaningRoutes,sameNumberBases,sameNumberActions,manualAssignmentStrategies,manualAssignmentFilters,
-    defaultRequiredFields,intakeFields,intakeFieldProfile,smartCodeImportAliases,isSmartCodeImportField,ruleForEditing,ruleForFlowEditing,
+    defaultRequiredFields,intakeFields,intakeFieldProfile,isIntakeIdentityField,ruleForEditing,ruleForFlowEditing,
     historySources,historyLookupFields,defaultExternalQuery,
     deliveryActions,deliveryTypes,deliveryConditionFields,deliveryRuleFieldsFor,aiDeliveryRuleFieldsFor,aiDeliveryOptions,aiDeliveryTagKey,aiCentralTagKey,aiDeliveryStatusKey,aiIntentLevelKey,aiLeadStatusKey,aiDurationKey,aiDurationOperators,durationSeconds,matchAiDeliveryDuration,deliveryModes,legacyDeliveryModes,defaultDeliveryCriteria,validateDeliveryRule,
     deliveryHandling,isDeliveryTemplateConfigured,deliveryTargetOptions,resolveDeliveryTarget,defaultDeliveryMapping,

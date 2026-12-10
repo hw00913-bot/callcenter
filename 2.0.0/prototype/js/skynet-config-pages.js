@@ -277,17 +277,19 @@
         const row = [...path,index];
         const available = fields.find(item => item.key === condition.field);
         const field = available || catalog.fields.find(item => item.key === condition.field);
-        if (purpose === 'strategy-round' && !available) {
+        if (['intake','strategy-entry','strategy-round'].includes(purpose) && !available && condition.field) {
           const name = condition.followupLabel || field?.label || condition.field;
           const comparison = catalog.operators.find(item => item.value === condition.operator)?.label || condition.operator;
           const value = Array.isArray(condition.value) ? condition.value.join('、') : condition.value;
+          const historical = purpose === 'strategy-round';
           return '<div class="sc-condition-row" data-config-unary>' +
             select([...row,'field'],condition.field,'条件字段',[
-              {value:condition.field,label:name + '（历史条件）',disabled:true},...fieldOptions
+              {value:condition.field,label:name + (historical ? '（历史条件）' : '（当前分类未配置）'),disabled:true},...fieldOptions
             ],'condition','field') +
             '<div class="sc-field"><span>原条件</span><p class="sc-value">' +
             e([comparison,value].filter(Boolean).join(' ')) + '</p></div>' +
-            control('移除','remove',path,index,false,'移除条件 ' + (index + 1)) + '</div>';
+            control('移除','remove',path,index,false,'移除条件 ' + (index + 1)) + '</div>' +
+            (historical ? '' : '<p class="sc-note" role="status">请重新选择当前分类已配置的字段。</p>');
         }
         if (field?.legacy) {
           const comparison = catalog.operators.find(item => item.value === condition.operator)?.label || condition.operator;
