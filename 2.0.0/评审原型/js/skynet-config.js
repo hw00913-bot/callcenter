@@ -17,6 +17,12 @@
     text:'text',textarea:'text',number:'number',date:'date',datetime:'datetime-local',
     select:'select',multiselect:'multiselect'
   };
+  const smartCodeImportAliases = Object.freeze(['sc','SC','SmartCode','smartCode','smartcode']);
+
+  function isSmartCodeImportField(field) {
+    return ['text','textarea'].includes(field.type) && [field.legacySourceKey,field.businessKey,field.label]
+      .some(value => ['sc','smartcode'].includes(text(value).toLowerCase()));
+  }
   const leadFields = intakeFields.filter(field =>
     ['dealer','series','channel','rChannel','leadStatus','leadAt','smartCode','projectName'].includes(field.key));
   const relatedFields = [
@@ -1939,7 +1945,7 @@
     nurtureConditionFields,strategyConditionFields,legacyStrategyRoundFields,previousCallTagField,unlimitedStrategyField,preRatingField,preRatingOperators,preRatingStatus,
     coldRules,coldRule,coldCallbackOption,coldCallbackSelected,outboundFields,directDeliveryFieldOptions,
     cleaningRoutes,sameNumberBases,sameNumberActions,manualAssignmentStrategies,manualAssignmentFilters,
-    defaultRequiredFields,intakeFields,intakeFieldProfile,ruleForEditing,ruleForFlowEditing,
+    defaultRequiredFields,intakeFields,intakeFieldProfile,smartCodeImportAliases,isSmartCodeImportField,ruleForEditing,ruleForFlowEditing,
     historySources,historyLookupFields,defaultExternalQuery,
     deliveryActions,deliveryTypes,deliveryConditionFields,deliveryRuleFieldsFor,aiDeliveryRuleFieldsFor,aiDeliveryOptions,aiDeliveryTagKey,aiCentralTagKey,aiDeliveryStatusKey,aiIntentLevelKey,aiLeadStatusKey,aiDurationKey,aiDurationOperators,durationSeconds,matchAiDeliveryDuration,deliveryModes,legacyDeliveryModes,defaultDeliveryCriteria,validateDeliveryRule,
     deliveryHandling,isDeliveryTemplateConfigured,deliveryTargetOptions,resolveDeliveryTarget,defaultDeliveryMapping,

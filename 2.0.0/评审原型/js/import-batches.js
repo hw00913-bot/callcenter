@@ -67,6 +67,17 @@
     return (category?.issues || []).find(issue=>typeof issue==='string' && issue.startsWith('导入字段配置需复核：')) || '';
   }
 
+  function manualBatchImportColumns(columns) {
+    const config = parent.DSkynetConfig;
+    const candidates = columns.filter(config.isSmartCodeImportField);
+    const target = candidates.find(column => column.businessKey === 'smartCode') ||
+      (candidates.length === 1 ? candidates[0] : null);
+    if (!target) return columns;
+    const occupied = new Set(columns.flatMap(column => [column.key,column.label,column.businessKey,...column.aliases]));
+    const aliases = config.smartCodeImportAliases.filter(alias => !occupied.has(alias));
+    return columns.map(column => column === target ? {...column,aliases:[...column.aliases,...aliases]} : column);
+  }
+
   function manualBatchSampleValue(column, row, localTime) {
     if (column.type === 'datetime') return localTime;
     if (column.type === 'date') return localTime.slice(0,10);
@@ -1385,7 +1396,7 @@
 
   const cloud = window.DNativeModules.cloud;
   const manualFunctions = [batchPageScope, canImportManualBatch, legacyBatchCanAssign, manualBatchCategories, manualBatchSelected, manualBatchFamilyChanged,
-    manualBatchSchemaIssue, manualBatchSampleValue, fillManualBatchSample, manualBatchInput,
+    manualBatchSchemaIssue, manualBatchImportColumns, manualBatchSampleValue, fillManualBatchSample, manualBatchInput,
     fitManualBatchDrawer, setManualBatchStep, openManualImport, showManualBatchSchema, updateManualBatchConfirm,
     previewManualBatch, commitImportBatchResult, confirmManualBatch, recordManualImportErrors, finishManualBatch, processManualBatch,
     isCustomerBatch, selectableCustomerBatch, manualBatches, historicalManualBatchFailures, visibleBatchImportErrors, renderManualBatch, manualBatchResults, manualBatchReceiptButton, readManualBatchBusiness,
@@ -1407,6 +1418,8 @@
     return b.rows.filter(owned);
   }`)
     .replace('function templateImportColumns(){', 'function templateImportColumns(){if(templateImportMeta?.manualBatch&&manualBatchSchemaIssue())return [];')
+    .replace("return templateImportColumns().map(c=>({...c,type:c.type||'text',aliases:c.key==='name'?['姓名','客户姓名']:c.key==='phone'?['手机号','联系电话']:[]}));",
+      "const columns=templateImportColumns().map(c=>({...c,type:c.type||'text',aliases:c.key==='name'?['姓名','客户姓名']:c.key==='phone'?['手机号','联系电话']:[]}));return templateImportMeta?.manualBatch?manualBatchImportColumns(columns):columns;")
     .replace("host=document.getElementById('customer-import-schema');if(host)host.innerHTML='<table",
       "host=document.getElementById('customer-import-schema');if(templateImportMeta?.manualBatch){showManualBatchSchema(meta,columns,host);return;}if(host)host.innerHTML='<table")
     .replace('function importCategoryMeta(){', 'function importCategoryMeta(){if(templateImportMeta?.manualBatch)return flowLatest(manualBatchSelected());')

@@ -237,6 +237,12 @@
         else mapped[field.key] = value;
       }
     }
+    if (!Object.hasOwn(mapped,'smartCode')) {
+      const codes = [...new Set(fields.filter(field => field.key.startsWith('import:') &&
+        Object.hasOwn(mapped,field.key) && settings.isSmartCodeImportField(field)).map(field => mapped[field.key]))];
+      if (codes.length === 1) mapped.smartCode = codes[0];
+      if (codes.length > 1) errors.push('SmartCode 的兼容字段值不一致，请核对导入列');
+    }
     return {mapped,errors};
   }
 
